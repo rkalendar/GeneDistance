@@ -1,0 +1,10 @@
+ 
+
+-kmer=4/5/6/8/10/41/61/81/101 (default -kmer=4)
+
+ 
+
+java -jar D:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar D:\MyPrograms\Java\GeneDistance\test\2.txt -kmer=41 -d2star
+
+java -jar GeneDistance.jar 2.txt -kmer=41 -d2star     <- рекомендую
+java -jar GeneDistance.jar 2.txt -kmer=41 -cosine     <- как просили, для сравнения

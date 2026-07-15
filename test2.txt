@@ -1,0 +1,85 @@
+https://www.oracle.com/java/technologies/downloads/
+
+E:\Genomes\Brachypodium\
+E:\Genomes\Zea_mays\
+E:\Genomes\GRCh38.p14\
+E:\Genomes\Viruses\
+E:\Genomes\Zea_mays\
+E:\Genomes\Hordeum_vulgare\
+E:\Genomes\Oryza_sativa\
+	Ecoli
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Archaea\
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Francisella\
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Rattus_norvegicus\ -kmer=8
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Mus_musculus\
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Pleurodeles_waltl -kmer=8
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Mitochondrion\ -kmer=6
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Chloroplast\ -kmer=6
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar C:\MyPrograms\Java\GeneDistance\test\1s.txt -kmer=41
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\1\3genes.txt -kmer=6
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\1\species.txt -kmer=6
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\1\1s.txt -kmer=41
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\1\2.txt 
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\8\13_cl.txt
+
+	
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\7\ -kmer=6
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\2\ -kmer=10
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\5\ -kmer=6
+
+E:\Genomes\Macrobrachium_nipponense\
+
+E:\Genomes\Bacteria\
+E:\Genomes\Mix\
+
+C:\MyPrograms\Java\GeneDistance\test\1s.txt
+
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar C:\MyPrograms\Java\GeneDistance\test\b1.txt
+
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Puccinia_triticina\
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar C:\Users\Ruslan\Downloads\sample_genome.fasta
+
+C:\MyPrograms\Java\GeneDistance\test\copia.txt
+
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Puccinia_triticina\
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Mitochondrion\ -kmer=6
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Chloroplast\ -kmer=61
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Mycobacterium_tuberculosis\
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\GRCh38.p14\ 
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Pyricularia_oryzae\Chromosomes\Ch1\
+
+java -jar -Xms4g -Xmx32g C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\Apis_mellifera\ -kmer=10 -kmer2stat
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\7\ 
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar C:\MyPrograms\Java\TotalRepeats\test\BRCA1\  
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\Genomes\GRCh38.p14\ 
+
+
+E:\Genomes\Mix2\
+ 
+C:\MyPrograms\Java\GeneDistance\test\b0.txt mod=2
+
+java -jar C:\MyPrograms\Java\GeneDistance\dist\GeneDistance.jar E:\7\species.txt  
+
+
+http://www.trex.uqam.ca/index.php?action=trex&menuD=3&project=trex
+
+https://www.ncbi.nlm.nih.gov/datasets/taxonomy/562/
+https://www.ncbi.nlm.nih.gov/datasets/genome/?taxon=562&assembly_level=3:3
+
+https://www.ncbi.nlm.nih.gov/datasets/genome/GCF_029281585.2/
+
+

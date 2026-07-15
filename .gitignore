@@ -1,0 +1,26 @@
+# Compiled output
+/build/
+/dist/
+*.class
+
+# NetBeans project metadata
+/nbproject/
+
+# Claude Code local settings
+**/.claude/settings.local.json
+
+# Manual backups and snapshots
+/Old/
+/_backup_duplicates_20260626/
+
+# Stale duplicate copies at the project root (maintained files live in src/)
+/SequencesSimilarity.java
+/SequencesSimilarity2.java
+
+# Archives
+*.rar
+*.zip
+
+# Generated analysis reports (produced next to the inputs)
+*.xls
+*.meg

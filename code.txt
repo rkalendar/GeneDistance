@@ -1,0 +1,33 @@
+                for (int n = 0; n < k; n++) {
+                    if (vector[j][n] > 10 && vector[i][n] > 10) {
+
+                        if (vector[j][n] == vector[i][n]) {
+                            v++;
+                        } else {
+                            if (vector[j][n] > vector[i][n]) {
+                                if (vector[j][n] <= (dif * vector[i][n])) {
+                                    v++;
+                                }
+                            } else {
+                                if ((vector[j][n] * dif) >= vector[i][n]) {
+                                    v++;
+                                }
+                            }
+                        }
+                        d++;
+                    }
+                }
+				
+				
+				
+				
+				
+        IntStream.range(0, nseq - 1).parallel().forEach(j -> {
+            for (int i = j + 1; i < nseq; i++) {
+                for (int n = 0; n < k; n++) {
+                    edistance[j][i] += Math.pow((vector[j][n] - vector[i][n]), 2);
+                }
+                edistance[j][i] = Math.sqrt(edistance[j][i]);
+                edistance[i][j] = edistance[j][i];
+            }
+        });
