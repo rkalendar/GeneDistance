@@ -1054,6 +1054,370 @@ public final class SequencesSimilarity {
         }
     }
 
+    public static final int VECTOR = 3;
+
+    // ── -vector tuning ──────────────────────────────────────────────────────────
+    // Ported from TotalRepeats' -vector: a composition measure that sees homology
+    // between fragments of very different length. Three coupled parts —
+    //   * scale-matched seed windows: a short sequence is compared not to a long
+    //     one as a whole (which averages a shared region away) but to the best
+    //     WINDOW of the long one at the short one's own scale;
+    //   * both strands: the short is also compared reverse-complemented, so an
+    //     element inserted the other way round is found;
+    //   * a per-length-scale chance floor calibrated from THIS run's own content,
+    //     because the null of a composition score depends on the data and on the
+    //     scale, and no flat threshold is right for both.
+    // The statistic is d2* (counts centred on the base composition), whose null is
+    // low and whose floor stays meaningful even on the few-sequence inputs a
+    // distance matrix is usually built from; the calibrated floor tightens it
+    // further when the input is large enough to measure one.
+    private static final int V_CLASS_BASE = 128;   // shortest length class
+    private static final int V_CLASS_COUNT = 18;    // sqrt(2)-spaced: 128 … ~46 kb
+    private static final double V_WINDOW_MIN_RATIO = 1.5; // window the long only past this ratio
+    private static final int V_NULL_WINDOWS = 256;  // windows drawn per class to measure its null
+    private static final int V_NULL_DRAW_LIMIT = 80;// draws allowed per usable window
+    private static final int V_MIN_NULL_WINDOWS = 32;
+    private static final int V_MIN_NULL_PAIRS = 256;// too few screened pairs measures nothing
+    private static final int V_NULL_MAX_LEN = 6000; // above this the null is ~0 anyway; skip the costly draw
+    private static final int V_NULL_SCREEN_K = 25;  // a shared exact 25-mer keeps a pair OUT of the null
+    private static final int V_MIN_NNZ = 8;         // a vector with fewer non-zeros is degenerate
+    private static final long V_NULL_SEED = 0x9E3779B97F4A7C15L; // fixed: the run stays deterministic
+    private static final double V_LN2 = Math.log(2.0);
+
+    /**
+     * Compares the sequences on their k-mer composition in the manner of
+     * TotalRepeats' -vector, so that homology is found even between fragments of
+     * very different length. Unlike RunFrequency, which compares whole vectors,
+     * here a short sequence is matched against the best scale-matched WINDOW of a
+     * longer one, on either strand, and a score is believed only when it stands
+     * clear of the chance level measured for that length scale.
+     *
+     * The report holds the similarity in percent; the MEGA file holds the angular
+     * distance, and a pair judged no better than chance is set to 0 / distance 1.
+     */
+    public void RunVector() throws IOException {
+        final int nseq = seq.length;
+        if (codeIndex == null) {   // only reached by a non-acgt palette, which -vector does not use
+            RunFrequency(D2STAR);
+            return;
+        }
+
+        final double[] floor = calibrateVectorFloors();
+
+        // whole-sequence d2* unit vectors, forward and reverse-complement, reused as
+        // the "short side" of every pair and for the comparable-length case
+        final double[][] wF = new double[nseq][];
+        final double[][] wR = new double[nseq][];
+        final String[] rc = new String[nseq];
+        IntStream.range(0, nseq).parallel().forEach(j -> {
+            rc[j] = revcomp(seq[j]);
+            wF[j] = d2sUnit(seq[j], 0, seq[j].length());
+            wR[j] = d2sUnit(rc[j], 0, rc[j].length());
+        });
+
+        final double[][] score = new double[nseq][];   // lower triangle
+        for (int i = 1; i < nseq; i++) {
+            score[i] = new double[i];
+        }
+        IntStream.range(1, nseq).parallel().forEach(i -> {
+            for (int j = 0; j < i; j++) {
+                score[i][j] = vectorPair(i, j, wF, wR, floor);
+            }
+        });
+
+        final String[] xname = new String[nseq];
+        for (int j = 0; j < nseq; j++) {
+            xname[j] = sname[j].replace(' ', '_').replace(',', '_');
+        }
+
+        try (BufferedWriter w = newWriter(reportfile)) {
+            StringBuilder sr = new StringBuilder(1 << 16);
+            sr.append("vector (d2*, scale-matched windows, both strands), k=").append(kmer).append("\n");
+            sr.append("a pair scoring no better than the chance level of its length scale is set to 0\n\n");
+            sr.append("similarity %");
+            for (int j = 0; j < nseq; j++) {
+                sr.append("\t").append(xname[j]);
+            }
+            sr.append("\n");
+            for (int i = 0; i < nseq; i++) {
+                sr.append(xname[i]);
+                for (int n = 0; n < nseq; n++) {
+                    sr.append("\t").append(i == n ? 100 : Math.round(100 * get(score, i, n)));
+                }
+                sr.append("\n");
+                flush(w, sr);
+            }
+            sr.append("\n");
+            w.write(sr.toString());
+        }
+
+        try (BufferedWriter w = newWriter(megafile)) {
+            StringBuilder mg = new StringBuilder(1 << 16);
+            mg.append("#mega\n");
+            mg.append("!Format DataType=Distance DataFormat=LowerLeft NTaxa=").append(nseq).append(";\n\n");
+            for (int j = 0; j < nseq; j++) {
+                String s = sname[j];
+                if (s.length() > 48) {
+                    s = s.substring(0, 48);
+                }
+                mg.append("#").append(s).append("\n");
+            }
+            mg.append("\n\n");
+            for (int i = 1; i < nseq; i++) {
+                for (int n = 0; n < i; n++) {
+                    final double s = score[i][n];
+                    mg.append(" ").append(String.format(Locale.US, "%.5f", s <= 0 ? 1.0 : angular(s)));
+                }
+                mg.append("\n");
+                flush(w, mg);
+            }
+            w.write(mg.toString());
+        }
+    }
+
+    /**
+     * The score of one pair: the shorter sequence against the best window of the
+     * longer at the shorter's scale (or whole-against-whole when their lengths are
+     * within {@link #V_WINDOW_MIN_RATIO}), on the better of the two strands. A
+     * result at or below the calibrated chance level of the shorter's length scale
+     * is returned as 0.
+     */
+    private double vectorPair(int i, int j, double[][] wF, double[][] wR, double[] floor) {
+        final int shortIdx = seq[i].length() <= seq[j].length() ? i : j;
+        final int longIdx = shortIdx == i ? j : i;
+        final int shortLen = seq[shortIdx].length();
+        final int longLen = seq[longIdx].length();
+        final int cls = vClass(shortLen);
+        final double f = floor[cls];   // -1 when chance was not measurable at this scale
+
+        double best;
+        if (longLen >= V_WINDOW_MIN_RATIO * shortLen) {
+            final double[] sF = wF[shortIdx], sR = wR[shortIdx];
+            final String L = seq[longIdx];
+            final int wlen = shortLen, step = Math.max(1, wlen / 2);
+            best = -1;
+            for (int off = 0; off + wlen <= longLen; off += step) {
+                final double[] win = d2sUnit(L, off, off + wlen);
+                final double a = dot(sF, win), b = dot(sR, win);
+                final double s = a > b ? a : b;
+                if (s > best) {
+                    best = s;
+                }
+            }
+        } else {   // comparable length: whole against whole, either strand
+            final double a = dot(wF[i], wF[j]), b = dot(wR[i], wF[j]);
+            best = a > b ? a : b;
+        }
+        if (best < 0) {
+            best = 0;
+        }
+        return (f >= 0 && best <= f) ? 0 : best;
+    }
+
+    private static double dot(double[] a, double[] b) {
+        double s = 0;
+        for (int i = 0; i < a.length; i++) {
+            s += a[i] * b[i];
+        }
+        return s;
+    }
+
+    /** The sqrt(2)-spaced length class of a sequence; the null scales with log length, not length. */
+    private static int vClass(int len) {
+        if (len <= V_CLASS_BASE) {
+            return 0;
+        }
+        final int c = (int) Math.floor(2.0 * (Math.log(len / (double) V_CLASS_BASE) / V_LN2));
+        return Math.max(0, Math.min(V_CLASS_COUNT - 1, c));
+    }
+
+    /** The representative (shortest) length of a class. */
+    private static int vClassLen(int c) {
+        return (int) Math.round(V_CLASS_BASE * Math.pow(2, c / 2.0));
+    }
+
+    /** Reverse complement; a non-acgt symbol passes through and is never counted. */
+    private static String revcomp(String s) {
+        final int n = s.length();
+        final char[] r = new char[n];
+        for (int i = 0; i < n; i++) {
+            final char c = s.charAt(n - 1 - i);
+            r[i] = c == 'a' ? 't' : c == 't' ? 'a' : c == 'c' ? 'g' : c == 'g' ? 'c' : c;
+        }
+        return new String(r);
+    }
+
+    /**
+     * The d2* unit vector of s[from,to): the palette counts centred on what the
+     * base composition of that same window leads one to expect,
+     * (count - E)/sqrt(E), then scaled to unit length so a dot product is the
+     * cosine of the centred vectors.
+     */
+    private double[] d2sUnit(String s, int from, int to) {
+        final int nk = pt.size();
+        final int[] cnt = new int[nk];
+        final int[] tbl = codeIndex;
+        final int mask = (1 << (2 * kmer)) - 1;
+        int code = 0, valid = 0;
+        for (int i = from; i < to; i++) {
+            final char c = s.charAt(i);
+            final int b = (c < 128) ? BASE[c] : -1;
+            if (b < 0) {
+                valid = 0;
+                continue;
+            }
+            code = ((code << 2) | b) & mask;
+            if (valid < kmer) {
+                valid++;
+            }
+            if (valid == kmer) {
+                final int x = tbl[code];
+                if (x >= 0) {
+                    cnt[x]++;
+                }
+            }
+        }
+        final double[] p = new double[4];
+        long t = 0;
+        for (int i = from; i < to; i++) {
+            final char c = s.charAt(i);
+            final int b = (c < 128) ? BASE[c] : -1;
+            if (b >= 0) {
+                p[b]++;
+                t++;
+            }
+        }
+        final double[] x = new double[nk];
+        if (t == 0) {
+            return x;
+        }
+        for (int i = 0; i < 4; i++) {
+            p[i] /= t;
+        }
+        final double windows = Math.max(0, (to - from) - kmer + 1);
+        double norm = 0;
+        for (int i = 0; i < nk; i++) {
+            final String key = keys[i];
+            double e = windows;
+            for (int jj = 0; jj < kmer; jj++) {
+                e *= p[BASE[key.charAt(jj)]];
+            }
+            final double xi = (e > 0) ? (cnt[i] - e) / Math.sqrt(e) : 0;
+            x[i] = xi;
+            norm += xi * xi;
+        }
+        norm = Math.sqrt(norm);
+        if (norm > 0) {
+            for (int i = 0; i < nk; i++) {
+                x[i] /= norm;
+            }
+        }
+        return x;
+    }
+
+    /**
+     * Per length class, the highest d2* score that non-homologous windows of that
+     * length reach against each other in this run's own content — the chance level
+     * of the scale. -1 for a class where chance could not be measured (too little
+     * content, or too repetitive to draw enough non-homologous pairs); such a class
+     * is left without a cutoff rather than made unusable, so a small input still
+     * gets its raw, well-separated scores.
+     */
+    private double[] calibrateVectorFloors() {
+        final double[] floors = new double[V_CLASS_COUNT];
+        Arrays.fill(floors, -1.0);
+        final boolean[] need = new boolean[V_CLASS_COUNT];
+        for (String s : seq) {
+            need[vClass(s.length())] = true;
+        }
+        // sequences long enough to draw a window of each class from
+        IntStream.range(0, V_CLASS_COUNT).parallel().forEach(c -> {
+            if (!need[c]) {
+                return;
+            }
+            final int wlen = vClassLen(c);
+            if (wlen < kmer || wlen > V_NULL_MAX_LEN) {
+                return;   // above the cap chance is ~0; leave the class uncapped (raw scores are already low)
+            }
+            floors[c] = vNullFloor(wlen, V_NULL_SEED + c);
+        });
+        return floors;
+    }
+
+    /**
+     * The chance level at window length {@code wlen}: draw windows of that length
+     * from the input content, keep only pairs sharing no exact 25-mer (certainly
+     * not homologous), and take the highest d2* any such pair reaches. Returns -1
+     * when too few windows or too few screened pairs can be drawn to measure it.
+     */
+    private double vNullFloor(int wlen, long seed) {
+        final int[] eligible = eligibleFor(wlen);
+        if (eligible.length == 0) {
+            return -1;
+        }
+        final java.util.Random rnd = new java.util.Random(seed);
+        final double[][] vec = new double[V_NULL_WINDOWS][];
+        final long[][] key = new long[V_NULL_WINDOWS][];
+        int built = 0;
+        final int maxDraws = V_NULL_WINDOWS * V_NULL_DRAW_LIMIT;
+        for (int draw = 0; draw < maxDraws && built < V_NULL_WINDOWS; draw++) {
+            final String s = seq[eligible[rnd.nextInt(eligible.length)]];
+            final int off = (s.length() == wlen) ? 0 : rnd.nextInt(s.length() - wlen + 1);
+            final double[] v = d2sUnit(s, off, off + wlen);
+            if (nnz(v) < V_MIN_NNZ) {
+                continue;
+            }
+            vec[built] = v;
+            key[built] = canonical(s.substring(off, off + wlen), V_NULL_SCREEN_K);
+            built++;
+        }
+        if (built < V_MIN_NULL_WINDOWS) {
+            return -1;
+        }
+        double best = 0;
+        long pairs = 0;
+        for (int a = 0; a < built; a++) {
+            for (int b = a + 1; b < built; b++) {
+                if (intersection(key[a], key[b]) > 0) {
+                    continue;   // may be homologous: not part of the null
+                }
+                pairs++;
+                final double s = dot(vec[a], vec[b]);
+                if (s > best) {
+                    best = s;
+                }
+            }
+        }
+        return (pairs < V_MIN_NULL_PAIRS) ? -1 : best;
+    }
+
+    private int[] eligibleFor(int wlen) {
+        int n = 0;
+        for (String s : seq) {
+            if (s.length() >= wlen) {
+                n++;
+            }
+        }
+        final int[] e = new int[n];
+        int p = 0;
+        for (int j = 0; j < seq.length; j++) {
+            if (seq[j].length() >= wlen) {
+                e[p++] = j;
+            }
+        }
+        return e;
+    }
+
+    private static int nnz(double[] v) {
+        int n = 0;
+        for (double x : v) {
+            if (x != 0) {
+                n++;
+            }
+        }
+        return n;
+    }
+
     private static double get(double[][] tri, int i, int j) {
         return i > j ? tri[i][j] : tri[j][i];
     }
@@ -1302,7 +1666,7 @@ public final class SequencesSimilarity {
     private static final String[] RE8MERS = {"cctcgagg", "ggcgcgcc", "ggccggcc", "cgcgcgcg", "gcggccgc", "ttaattaa", "gtttaaac", "gcgatcgc", "cgtcgacg", "gcccgggc", "cgccggcg", "cctgcagg", "atttaaat", "tcgcgcga", "tcgtacga", "cgatatcg", "tacgcgta", "ccgtacgg", "gcgtacgc", "ccgatcgg", "cggtaccg", "atcgcgat", "ttcgcgaa", "gtcgcgac", "cgttaacg", "cgaattcg", "cgtatacg", "tcgatcga", "acgcgcgt", "cgctagcg", "acgatcgt", "tcggccga", "accgcggt", "cggatccg", "aacgcgtt", "gacgcgtc", "ctcgcgag", "agcgcgct", "acggccgt", "ggtcgacc", "cgagctcg", "tccgcgga", "gtccggac", "acgtacgt", "ccgcgcgg", "gaccggtc", "taccggta", "cgggcccg", "tgcgcgca", "cgcatgcg", "tagcgcta", "cccgcggg", "gatcgatc", "ttgcgcaa", "gggcgccc", "cggcgccg", "cgtgcacg", "atccggat", "gtacgtac", "aaccggtt", "ctacgtag", "gagcgctc", "ggacgtcc", "gctcgagc", "gttcgaac", "atgcgcat", "agtcgact", "gccgcggc", "cacgcgtg", "ccggccgg", "gtgcgcac", "ctgcgcag", "caccggtg", "agccggct", "tatcgata", "gaacgttc", "aggcgcct", "tgtcgaca", "tgccggca", "acccgggt", "taacgtta", "tggcgcca", "caacgttg", "catcgatg", "agacgtct", "cagcgctg", "tctcgaga", "ggggcccc", "tcccggga", "actcgagt", "ctccggag", "aatcgatt", "ttccggaa", "ttacgtaa", "cttcgaag", "aagcgctt", "ccccgggg", "tgacgtca", "gcacgtgc", "ggctagcc", "gcctaggc", "gactagtc", "ggttaacc", "gggtaccc", "tttcgaaa", "attcgaat", "ggtgcacc", "gggatccc", "ggtatacc", "gtctagac", "tcacgtga", "gagtactc", "agggccct", "gtagctac", "ctggccag", "taggccta", "atacgtat", "ccaattgg", "caggcctg", "ccctaggg", "cctatagg", "ggcatgcc", "ggatatcc", "gctatagc", "acctaggt", "gcttaagc", "cagtactg", "gttgcaac", "ccacgtgg", "ctgtacag", "aggtacct", "ctagctag", "aaacgttt", "tgggccca", "ggagctcc", "ccagctgg", "gtcatgac", "gtgtacac", "cccatggg", "gaggcctc", "ccttaagg", "agtgcact", "gatgcatc", "gacatgtc", "gcaattgc", "cactagtg", "gttataac", "acacgtgt", "ccatatgg", "gattaatc", "tagtacta", "gcatatgc", "acagctgt", "agctagct", "tactagta", "gtaattac", "ctgatcag", "gtggccac", "gccatggc", "tcctagga", "accatggt", "taagctta", "tggtacca", "caagcttg", "tagatcta", "aggatcct", "tgctagca", "cttgcaag", "ctaattag", "gtgatcac", "cagatctg", "ctctagag", "agcatgct", "gagatctc", "ttagctaa", "tggatcca", "gatatatc", "agagctct", "ctatatag", "cttataag", "actatagt", "ggaattcc", "atagctat", "tcagctga", "tcaattga", "agtatact", "ctcatgag", "gctgcagc", "atggccat", "tctataga", "gcagctgc", "acttaagt", "tgagctca", "aaggcctt", "agttaact", "atctagat", "gtatatac", "actgcagt", "gaagcttc", "aactagtt", "tgtgcaca", "acaattgt", "agatatct", "cattaatg", "ttggccaa", "ctttaaag", "ttgtacaa", "tgttaaca", "aagtactt", "tcttaaga", "tctgcaga", "attgcaat", "ttgatcaa", "tgatatca", "cacatgtg", "tcatatga", "atcatgat", "tgtataca", "atgatcat", "atgtacat", "gaatattc", "tccatgga", "tatgcata", "gaaatttc", "tacatgta", "caatattg", "aagatctt", "aacatgtt", "tgcatgca", "tgaattca", "catgcatg", "aatgcatt", "acatatgt", "catatatg", "ttcatgaa", "ttctagaa", "agaattct", "aaagcttt", "taatatta", "caaatttg", "attataat", "ttatataa", "tattaata", "tttgcaaa", "ataattat", "taaattta", "aattaatt", "aatatatt", "tttataaa", "aaaatttt", "aaatattt", "ttttaaaa"};
     private static final String[] RE10MERS = {"aaattaattt", "aaatcgattt", "aaatgcattt", "aaacatgttt", "aaactagttt", "aaaccggttt", "aaacgcgttt", "aaagatcttt", "aaagtacttt", "aaagcgcttt", "aaaggccttt", "aattataatt", "aatttaaatt", "aattcgaatt", "aattgcaatt", "aataattatt", "aatacgtatt", "aatagctatt", "aatgatcatt", "aatgtacatt", "aatgcgcatt", "aatggccatt", "aatcatgatt", "aatctagatt", "aatccggatt", "aatcgcgatt", "aaccatggtt", "aacctaggtt", "aacccgggtt", "aaccgcggtt", "aacaattgtt", "aacatatgtt", "aacacgtgtt", "aacagctgtt", "aactatagtt", "aacttaagtt", "aactcgagtt", "aactgcagtt", "aacgatcgtt", "aacgtacgtt", "aacggccgtt", "aaggatcctt", "aaggtacctt", "aaggcgcctt", "aagggccctt", "aagaattctt", "aagatatctt", "aagacgtctt", "aagagctctt", "aagtatactt", "aagttaactt", "aagtcgactt", "aagtgcactt", "aagcatgctt", "aagctagctt", "aagccggctt", "ataaatttat", "ataatattat", "ataacgttat", "ataagcttat", "atacatgtat", "atactagtat", "ataccggtat", "atacgcgtat", "atagatctat", "atagtactat", "atagcgctat", "ataggcctat", "atttataaat", "attttaaaat", "atttcgaaat", "atttgcaaat", "attaattaat", "attacgtaat", "attagctaat", "attgatcaat", "attgtacaat", "attgcgcaat", "attggccaat", "attcatgaat", "attctagaat", "attccggaat", "attcgcgaat", "atccatggat", "atcctaggat", "atcccgggat", "atccgcggat", "atcaattgat", "atcatatgat", "atcacgtgat", "atcagctgat", "atctatagat", "atcttaagat", "atctcgagat", "atctgcagat", "atcgatcgat", "atcgtacgat", "atcggccgat", "atggatccat", "atggtaccat", "atggcgccat", "atgggcccat", "atgaattcat", "atgatatcat", "atgacgtcat", "atgagctcat", "atgtatacat", "atgttaacat", "atgtcgacat", "atgtgcacat", "atgcatgcat", "atgctagcat", "atgccggcat", "acaaatttgt", "acaatattgt", "acaacgttgt", "acaagcttgt", "acattaatgt", "acatcgatgt", "acatgcatgt", "acagatctgt", "acagtactgt", "acagcgctgt", "acaggcctgt", "acttataagt", "actttaaagt", "acttcgaagt", "acttgcaagt", "actaattagt", "actacgtagt", "actagctagt", "actgatcagt", "actgtacagt", "actgcgcagt", "actggccagt", "actcatgagt", "actctagagt", "actccggagt", "actcgcgagt", "acccatgggt", "accctagggt", "accccggggt", "acccgcgggt", "accaattggt", "accatatggt", "accacgtggt", "accagctggt", "acctataggt", "accttaaggt", "acctcgaggt", "acctgcaggt", "accgatcggt", "accgtacggt", "accggccggt", "acggatccgt", "acggtaccgt", "acggcgccgt", "acgggcccgt", "acgaattcgt", "acgatatcgt", "acgacgtcgt", "acgagctcgt", "acgtatacgt", "acgttaacgt", "acgtcgacgt", "acgtgcacgt", "acgcatgcgt", "acgctagcgt", "acgccggcgt", "agaaatttct", "agaatattct", "agaacgttct", "agaagcttct", "agattaatct", "agatcgatct", "agatgcatct", "agacatgtct", "agactagtct", "agaccggtct", "agacgcgtct", "agttataact", "agtttaaact", "agttcgaact", "agttgcaact", "agtaattact", "agtacgtact", "agtagctact", "agtgatcact", "agtgtacact", "agtgcgcact", "agtggccact", "agtcatgact", "agtctagact", "agtccggact", "agtcgcgact", "agccatggct", "agcctaggct", "agcccgggct", "agccgcggct", "agcaattgct", "agcatatgct", "agcacgtgct", "agcagctgct", "agctatagct", "agcttaagct", "agctcgagct", "agctgcagct", "agcgatcgct", "agcgtacgct", "agcggccgct", "agggatccct", "agggtaccct", "agggcgccct", "aggggcccct", "aggaattcct", "aggatatcct", "aggacgtcct", "aggagctcct", "aggtatacct", "aggttaacct", "aggtcgacct", "aggtgcacct", "aggcatgcct", "aggctagcct", "aggccggcct", "ttaaatttaa", "ttaatattaa", "ttaacgttaa", "ttaagcttaa", "ttattaataa", "ttatcgataa", "ttatgcataa", "ttacatgtaa", "ttactagtaa", "ttaccggtaa", "ttacgcgtaa", "ttagatctaa", "ttagtactaa", "ttagcgctaa", "ttaggcctaa", "tttaattaaa", "tttacgtaaa", "tttagctaaa", "tttgatcaaa", "tttgtacaaa", "tttgcgcaaa", "tttggccaaa", "tttcatgaaa", "tttctagaaa", "tttccggaaa", "tttcgcgaaa", "ttccatggaa", "ttcctaggaa", "ttcccgggaa", "ttccgcggaa", "ttcaattgaa", "ttcatatgaa", "ttcacgtgaa", "ttcagctgaa", "ttctatagaa", "ttcttaagaa", "ttctcgagaa", "ttctgcagaa", "ttcgatcgaa", "ttcgtacgaa", "ttcggccgaa", "ttggatccaa", "ttggtaccaa", "ttggcgccaa", "ttgggcccaa", "ttgaattcaa", "ttgatatcaa", "ttgacgtcaa", "ttgagctcaa", "ttgtatacaa", "ttgttaacaa", "ttgtcgacaa", "ttgtgcacaa", "ttgcatgcaa", "ttgctagcaa", "ttgccggcaa", "taaaatttta", "taaatattta", "taaacgttta", "taaagcttta", "taattaatta", "taatcgatta", "taatgcatta", "taacatgtta", "taactagtta", "taaccggtta", "taacgcgtta", "taagatctta", "taagtactta", "taagcgctta", "taaggcctta", "tattataata", "tatttaaata", "tattcgaata", "tattgcaata", "tatgatcata", "tatgtacata", "tatgcgcata", "tatggccata", "tatcatgata", "tatctagata", "tatccggata", "tatcgcgata", "taccatggta", "tacctaggta", "tacccgggta", "taccgcggta", "tacaattgta", "tacatatgta", "tacacgtgta", "tacagctgta", "tactatagta", "tacttaagta", "tactcgagta", "tactgcagta", "tacgatcgta", "tacgtacgta", "tacggccgta", "taggatccta", "taggtaccta", "taggcgccta", "tagggcccta", "tagaattcta", "tagatatcta", "tagacgtcta", "tagagctcta", "tagtatacta", "tagttaacta", "tagtcgacta", "tagtgcacta", "tagcatgcta", "tagctagcta", "tagccggcta", "tgaaatttca", "tgaatattca", "tgaacgttca", "tgaagcttca", "tgattaatca", "tgatcgatca", "tgatgcatca", "tgacatgtca", "tgactagtca", "tgaccggtca", "tgacgcgtca", "tgagatctca", "tgagtactca", "tgagcgctca", "tgaggcctca", "tgttataaca", "tgtttaaaca", "tgttcgaaca", "tgttgcaaca", "tgtaattaca", "tgtacgtaca", "tgtagctaca", "tgtcatgaca", "tgtctagaca", "tgtccggaca", "tgtcgcgaca", "tgccatggca", "tgcctaggca", "tgcccgggca", "tgccgcggca", "tgcaattgca", "tgcatatgca", "tgcacgtgca", "tgcagctgca", "tgctatagca", "tgcttaagca", "tgctcgagca", "tgctgcagca", "tgcgatcgca", "tgcgtacgca", "tgcggccgca", "tgggatccca", "tgggtaccca", "tgggcgccca", "tggggcccca", "tggaattcca", "tggatatcca", "tggacgtcca", "tggagctcca", "tggtatacca", "tggttaacca", "tggtcgacca", "tggtgcacca", "tggcatgcca", "tggctagcca", "tggccggcca", "tcaaatttga", "tcaatattga", "tcaacgttga", "tcaagcttga", "tcattaatga", "tcatcgatga", "tcatgcatga", "tcacatgtga", "tcactagtga", "tcaccggtga", "tcacgcgtga", "tcagatctga", "tcagtactga", "tcagcgctga", "tcaggcctga", "tcttataaga", "tctttaaaga", "tcttcgaaga", "tcttgcaaga", "tctaattaga", "tctacgtaga", "tctagctaga", "tctgatcaga", "tctgtacaga", "tctgcgcaga", "tctggccaga", "tcccatggga", "tccctaggga", "tccccgggga", "tcccgcggga", "tccaattgga", "tccatatgga", "tccacgtgga", "tccagctgga", "tcctatagga", "tccttaagga", "tcctcgagga", "tcctgcagga", "tccgatcgga", "tccgtacgga", "tccggccgga", "tcggatccga", "tcggtaccga", "tcggcgccga", "tcgggcccga", "tcgaattcga", "tcgatatcga", "tcgacgtcga", "tcgagctcga", "tcgtatacga", "tcgttaacga", "tcgtcgacga", "tcgtgcacga", "tcgcatgcga", "tcgctagcga", "tcgccggcga", "ccaaatttgg", "ccaatattgg", "ccaacgttgg", "ccaagcttgg", "ccattaatgg", "ccatcgatgg", "ccatgcatgg", "ccacatgtgg", "ccactagtgg", "ccaccggtgg", "ccacgcgtgg", "ccagatctgg", "ccagtactgg", "ccagcgctgg", "ccaggcctgg", "ccttataagg", "cctttaaagg", "ccttcgaagg", "ccttgcaagg", "cctaattagg", "cctacgtagg", "cctagctagg", "cctgatcagg", "cctgtacagg", "cctgcgcagg", "cctggccagg", "cctcatgagg", "cctctagagg", "cctccggagg", "cctcgcgagg", "cccaattggg", "cccatatggg", "cccacgtggg", "cccagctggg", "ccctataggg", "cccttaaggg", "ccctcgaggg", "ccctgcaggg", "cccgatcggg", "cccgtacggg", "cccggccggg", "ccggatccgg", "ccggtaccgg", "ccggcgccgg", "ccgggcccgg", "ccgaattcgg", "ccgatatcgg", "ccgacgtcgg", "ccgagctcgg", "ccgtatacgg", "ccgttaacgg", "ccgtcgacgg", "ccgtgcacgg", "ccgcatgcgg", "ccgctagcgg", "ccgccggcgg", "caaaattttg", "caaatatttg", "caaacgtttg", "caaagctttg", "caattaattg", "caatcgattg", "caatgcattg", "caacatgttg", "caactagttg", "caaccggttg", "caacgcgttg", "caagatcttg", "caagtacttg", "caagcgcttg", "caaggccttg", "cattataatg", "catttaaatg", "cattcgaatg", "cattgcaatg", "cataattatg", "catacgtatg", "catagctatg", "catgatcatg", "catgtacatg", "catgcgcatg", "catggccatg", "catcatgatg", "catctagatg", "catccggatg", "catcgcgatg", "caccatggtg", "cacctaggtg", "cacccgggtg", "caccgcggtg", "cactatagtg", "cacttaagtg", "cactcgagtg", "cactgcagtg", "cacgatcgtg", "cacgtacgtg", "cacggccgtg", "caggatcctg", "caggtacctg", "caggcgcctg", "cagggccctg", "cagaattctg", "cagatatctg", "cagacgtctg", "cagagctctg", "cagtatactg", "cagttaactg", "cagtcgactg", "cagtgcactg", "cagcatgctg", "cagctagctg", "cagccggctg", "ctaaatttag", "ctaatattag", "ctaacgttag", "ctaagcttag", "ctattaatag", "ctatcgatag", "ctatgcatag", "ctacatgtag", "ctactagtag", "ctaccggtag", "ctacgcgtag", "ctagatctag", "ctagtactag", "ctagcgctag", "ctaggcctag", "ctttataaag", "cttttaaaag", "ctttcgaaag", "ctttgcaaag", "cttaattaag", "cttacgtaag", "cttagctaag", "cttgatcaag", "cttgtacaag", "cttgcgcaag", "cttggccaag", "cttcatgaag", "cttctagaag", "cttccggaag", "cttcgcgaag", "ctccatggag", "ctcctaggag", "ctcccgggag", "ctccgcggag", "ctcaattgag", "ctcatatgag", "ctcacgtgag", "ctcagctgag", "ctcgatcgag", "ctcgtacgag", "ctcggccgag", "ctggatccag", "ctggtaccag", "ctggcgccag", "ctgggcccag", "ctgaattcag", "ctgatatcag", "ctgacgtcag", "ctgagctcag", "ctgtatacag", "ctgttaacag", "ctgtcgacag", "ctgtgcacag", "ctgcatgcag", "ctgctagcag", "ctgccggcag", "cgaaatttcg", "cgaatattcg", "cgaacgttcg", "cgaagcttcg", "cgattaatcg", "cgatcgatcg", "cgatgcatcg", "cgacatgtcg", "cgactagtcg", "cgaccggtcg", "cgacgcgtcg", "cgagatctcg", "cgagtactcg", "cgagcgctcg", "cgaggcctcg", "cgttataacg", "cgtttaaacg", "cgttcgaacg", "cgttgcaacg", "cgtaattacg", "cgtacgtacg", "cgtagctacg", "cgtgatcacg", "cgtgtacacg", "cgtgcgcacg", "cgtggccacg", "cgtcatgacg", "cgtctagacg", "cgtccggacg", "cgtcgcgacg", "cgccatggcg", "cgcctaggcg", "cgcccgggcg", "cgccgcggcg", "cgcaattgcg", "cgcatatgcg", "cgcacgtgcg", "cgcagctgcg", "cgctatagcg", "cgcttaagcg", "cgctcgagcg", "cgctgcagcg", "cgggatcccg", "cgggtacccg", "cgggcgcccg", "cggggccccg", "cggaattccg", "cggatatccg", "cggacgtccg", "cggagctccg", "cggtataccg", "cggttaaccg", "cggtcgaccg", "cggtgcaccg", "cggcatgccg", "cggctagccg", "cggccggccg", "ggaaatttcc", "ggaatattcc", "ggaacgttcc", "ggaagcttcc", "ggattaatcc", "ggatcgatcc", "ggatgcatcc", "ggacatgtcc", "ggactagtcc", "ggaccggtcc", "ggacgcgtcc", "ggagatctcc", "ggagtactcc", "ggagcgctcc", "ggaggcctcc", "ggttataacc", "ggtttaaacc", "ggttcgaacc", "ggttgcaacc", "ggtaattacc", "ggtacgtacc", "ggtagctacc", "ggtgatcacc", "ggtgtacacc", "ggtgcgcacc", "ggtggccacc", "ggtcatgacc", "ggtctagacc", "ggtccggacc", "ggtcgcgacc", "ggccatggcc", "ggcctaggcc", "ggcccgggcc", "ggccgcggcc", "ggcaattgcc", "ggcatatgcc", "ggcacgtgcc", "ggcagctgcc", "ggctatagcc", "ggcttaagcc", "ggctcgagcc", "ggctgcagcc", "ggcgatcgcc", "ggcgtacgcc", "ggcggccgcc", "gggaattccc", "gggatatccc", "gggacgtccc", "gggagctccc", "gggtataccc", "gggttaaccc", "gggtcgaccc", "gggtgcaccc", "gggcatgccc", "gggctagccc", "gggccggccc", "gaaaattttc", "gaaatatttc", "gaaacgtttc", "gaaagctttc", "gaattaattc", "gaatcgattc", "gaatgcattc", "gaacatgttc", "gaactagttc", "gaaccggttc", "gaacgcgttc", "gaagatcttc", "gaagtacttc", "gaagcgcttc", "gaaggccttc", "gattataatc", "gatttaaatc", "gattcgaatc", "gattgcaatc", "gataattatc", "gatacgtatc", "gatagctatc", "gatgatcatc", "gatgtacatc", "gatgcgcatc", "gatggccatc", "gatcatgatc", "gatctagatc", "gatccggatc", "gatcgcgatc", "gaccatggtc", "gacctaggtc", "gacccgggtc", "gaccgcggtc", "gacaattgtc", "gacatatgtc", "gacacgtgtc", "gacagctgtc", "gactatagtc", "gacttaagtc", "gactcgagtc", "gactgcagtc", "gacgatcgtc", "gacgtacgtc", "gacggccgtc", "gaggatcctc", "gaggtacctc", "gaggcgcctc", "gagggccctc", "gagtatactc", "gagttaactc", "gagtcgactc", "gagtgcactc", "gagcatgctc", "gagctagctc", "gagccggctc", "gtaaatttac", "gtaatattac", "gtaacgttac", "gtaagcttac", "gtattaatac", "gtatcgatac", "gtatgcatac", "gtacatgtac", "gtactagtac", "gtaccggtac", "gtacgcgtac", "gtagatctac", "gtagtactac", "gtagcgctac", "gtaggcctac", "gtttataaac", "gttttaaaac", "gtttcgaaac", "gtttgcaaac", "gttaattaac", "gttacgtaac", "gttagctaac", "gttgatcaac", "gttgtacaac", "gttgcgcaac", "gttggccaac", "gttcatgaac", "gttctagaac", "gttccggaac", "gttcgcgaac", "gtccatggac", "gtcctaggac", "gtcccgggac", "gtccgcggac", "gtcaattgac", "gtcatatgac", "gtcacgtgac", "gtcagctgac", "gtctatagac", "gtcttaagac", "gtctcgagac", "gtctgcagac", "gtcgatcgac", "gtcgtacgac", "gtcggccgac", "gtggatccac", "gtggtaccac", "gtggcgccac", "gtgggcccac", "gtgaattcac", "gtgatatcac", "gtgacgtcac", "gtgagctcac", "gtgcatgcac", "gtgctagcac", "gtgccggcac", "gcaaatttgc", "gcaatattgc", "gcaacgttgc", "gcaagcttgc", "gcattaatgc", "gcatcgatgc", "gcatgcatgc", "gcacatgtgc", "gcactagtgc", "gcaccggtgc", "gcacgcgtgc", "gcagatctgc", "gcagtactgc", "gcagcgctgc", "gcaggcctgc", "gcttataagc", "gctttaaagc", "gcttcgaagc", "gcttgcaagc", "gctaattagc", "gctacgtagc", "gctagctagc", "gctgatcagc", "gctgtacagc", "gctgcgcagc", "gctggccagc", "gctcatgagc", "gctctagagc", "gctccggagc", "gctcgcgagc", "gcccatgggc", "gccctagggc", "gccccggggc", "gcccgcgggc", "gccaattggc", "gccatatggc", "gccacgtggc", "gccagctggc", "gcctataggc", "gccttaaggc", "gcctcgaggc", "gcctgcaggc", "gccgatcggc", "gccgtacggc", "gccggccggc", "gcggatccgc", "gcggtaccgc", "gcggcgccgc", "gcgggcccgc", "gcgaattcgc", "gcgatatcgc", "gcgacgtcgc", "gcgagctcgc", "gcgtatacgc", "gcgttaacgc", "gcgtcgacgc", "gcgtgcacgc"};
 
-    private static final String[] K4MERS = {"tttc", "gaaa", "attt", "aaat", "tttg", "caaa", "tgaa", "aatt", "ttct", "aaca", "ttca", "agaa", "tgtt", "tctt", "ttga", "aaga", "tcaa", "ttgt", "aaac", "gttt", "acaa", "aaag", "tgat", "cttt", "atca", "tcat", "atga", "catt", "acat", "attg", "caat", "atgt", "aatg", "attc", "gaat", "gatt", "aatc", "tatt", "aata", "atct", "ttcc", "agtt", "aact", "gaag", "cttc", "agat", "aagt", "ggaa", "actt", "tgca", "ccaa", "tcca", "ttgg", "tgga", "ttgc", "gcaa", "gatg", "catc", "tcct", "caac", "gttg", "agga", "caag", "tgta", "aagg", "taca", "agca", "tatc", "cctt", "gata", "tgct", "acca", "atgg", "tggt", "atac", "gtat", "cttg", "ccat", "cata", "gtga", "tatg", "tctg", "gctt", "ttat", "catg", "gcat", "gttc", "ggat", "agag", "ataa", "atcc", "aagc", "ggtt", "gaac", "agct", "caga", "aacc", "atgc", "ttac", "gtaa", "ctga", "tcag", "ctgt", "atag", "ctat", "agta", "aggt", "tact", "ctcc", "atta", "taat", "tgtc", "tcac", "tgag", "acct", "acag", "ctca", "gatc", "ggag", "gtca", "agtg", "taga", "tcta", "cctc", "taaa", "tgac", "ttta", "gaca", "gagg", "actc", "gagt", "actg", "tggc", "cagt", "taac", "gtta", "gtgg", "ggga", "tagt", "ccac", "gctg", "acta", "cacc", "cagc", "tccc", "ctgc", "gcag", "ggta", "gtct", "tacc", "ccag", "cact", "gtag", "ctgg", "ggtg", "agac", "tgcc", "tggg", "agtc", "cagg", "gact", "ggca", "cctg", "aggg", "taag", "ctaa", "gcca", "tagc", "ccct", "ctta", "gctc", "gcta", "ttag", "gagc", "ttaa", "ggct", "ctac", "ttcg", "gcac", "tcga", "tagg", "gtac", "cgaa", "ccta", "gtgc", "gggt", "tcgt", "aggc", "cgtt", "acga", "gcct", "aacg", "atcg", "cgat", "gacc", "ggcc", "ggtc", "acgt", "ggac", "accc", "ccca", "gtcc", "ctag", "ctcg", "agcc", "ccga", "cgag", "acgg", "tcgc", "cgct", "cgga", "tccg", "cgtc", "cacg", "gacg", "tcgg", "agcg", "gcga", "cgcc", "gccc", "accg", "cgta", "gccg", "tacg", "cgtg", "ccgc", "cgac", "ggcg", "gggc", "cggt", "ccgg", "cggc", "gtcg", "ccgt", "cgca", "tgcg", "gcgg", "cggg", "acgc", "gcgt", "cccg"};
+    private static final String[] K4MERS = {"tttc", "gaaa", "attt", "aaat", "tttg", "caaa", "tgaa", "aatt", "ttct", "aaca", "ttca", "agaa", "tgtt", "tctt", "ttga", "aaga", "tcaa", "ttgt", "aaac", "gttt", "acaa", "aaag", "tgat", "cttt", "atca", "tcat", "atga", "catt", "acat", "attg", "caat", "atgt", "aatg", "attc", "gaat", "gatt", "aatc", "tatt", "aata", "atct", "ttcc", "agtt", "aact", "gaag", "cttc", "agat", "aagt", "ggaa", "actt", "tgca", "ccaa", "tcca", "ttgg", "tgga", "ttgc", "gcaa", "gatg", "catc", "tcct", "caac", "gttg", "agga", "caag", "tgta", "aagg", "taca", "agca", "tatc", "cctt", "gata", "tgct", "acca", "atgg", "tggt", "atac", "gtat", "cttg", "ccat", "cata", "gtga", "tatg", "tctg", "gctt", "ttat", "catg", "gcat", "gttc", "ggat", "agag", "ctct", "ataa", "atcc", "aagc", "ggtt", "gaac", "agct", "caga", "aacc", "atgc", "ttac", "gtaa", "ctga", "tcag", "ctgt", "atag", "ctat", "agta", "aggt", "tact", "ctcc", "atta", "taat", "tgtc", "tcac", "tgag", "acct", "acag", "ctca", "gatc", "ggag", "gtca", "agtg", "taga", "tcta", "cctc", "taaa", "tgac", "ttta", "gaca", "gagg", "actc", "gagt", "actg", "tggc", "cagt", "taac", "gtta", "gtgg", "ggga", "tagt", "ccac", "gctg", "acta", "cacc", "cagc", "tccc", "ctgc", "gcag", "ggta", "gtct", "tacc", "ccag", "cact", "gtag", "ctgg", "ggtg", "agac", "tgcc", "tggg", "agtc", "cagg", "gact", "ggca", "cctg", "aggg", "taag", "ctaa", "gcca", "tagc", "ccct", "ctta", "gctc", "gcta", "ttag", "gagc", "ttaa", "ggct", "ctac", "ttcg", "gcac", "tcga", "tagg", "gtac", "cgaa", "ccta", "gtgc", "gggt", "tcgt", "aggc", "cgtt", "acga", "gcct", "aacg", "atcg", "cgat", "gacc", "ggcc", "ggtc", "acgt", "ggac", "accc", "ccca", "gtcc", "ctag", "ctcg", "agcc", "ccga", "cgag", "acgg", "tcgc", "cgct", "cgga", "tccg", "cgtc", "cacg", "gacg", "tcgg", "agcg", "gcga", "cgcc", "gccc", "accg", "cgta", "gccg", "tacg", "cgtg", "ccgc", "cgac", "ggcg", "gggc", "cggt", "ccgg", "cggc", "gtcg", "ccgt", "cgca", "tgcg", "gcgg", "cggg", "acgc", "gcgt", "cccg"};
     private static final String[] RE5MERS = {"aaatt", "aagtt", "acagt", "acggt", "agact", "aggct", "ataat", "atgat", "caatg", "cagtg", "ccagg", "ccggg", "cgacg", "cggcg", "ctaag", "ctgag", "gaatc", "gagtc", "gcagc", "gcggc", "ggacc", "gggcc", "gtaac", "gtgac", "taata", "tagta", "tcaga", "tcgga", "tgaca", "tggca", "ttaaa", "ttgaa", "aactt", "aattt", "accgt", "actgt", "agcct", "agtct", "atcat", "attat", "cactg", "cattg", "cccgg", "cctgg", "cgccg", "cgtcg", "ctcag", "cttag", "gactc", "gattc", "gccgc", "gctgc", "ggccc", "ggtcc", "gtcac", "gttac", "tacta", "tatta", "tccga", "tctga", "tgcca", "tgtca", "ttcaa", "tttaa"};
     private static final String[] R6MERS = {"aaattt", "tttaaa", "aatatt", "taatta", "attaat", "ttataa", "atgcat", "tcatga", "ttgcaa", "acatgt", "aagctt", "catatg", "tgatca", "gaattc", "tctaga", "agatct", "tgtaca", "caattg", "cttaag", "agtact", "ccatgg", "tagcta", "actagt", "gatatc", "ctatag", "tggcca", "ctgcag", "gtatac", "gcatgc", "gttaac", "cagctg", "aggcct", "gagctc", "ggatcc", "cctagg", "gtgcac", "ggtacc", "cacgtg", "gctagc", "ttcgaa", "aacgtt", "tacgta", "ctcgag", "atcgat", "gggccc", "tccgga", "gacgtc", "agcgct", "tgcgca", "accggt", "ggcgcc", "cccggg", "gtcgac", "gccggc", "gcgcgc", "ccgcgg", "tcgcga", "cggccg", "acgcgt", "cgatcg", "cgtacg", "atttta", "aattaa", "ttaatt", "taaaat", "atccta", "atggta", "agttga", "aaccaa", "aaggaa", "ttcctt", "ttggtt", "tcaact", "tgaagt", "taccat", "taggat", "ctaatc", "cttttc", "caaaac", "cattac", "gtaatg", "gttttg", "gaaaag", "gattag", "acttca", "acccca", "acggca", "agccga", "agggga", "tcccct", "tcggct", "tgccgt", "tggggt", "ctggtc", "ccaacc", "ccttcc", "cgaagc", "cgttgc", "caggac", "gtcctg", "gcaacg", "gcttcg", "ggaagg", "ggttgg", "gaccag", "ccggcc", "cggggc", "gccccg", "ggccgg"};
     private static final String[] R8MERS = {"aaattaaa", "aaaccaaa", "aaaggaaa", "aataataa", "aatggtaa", "aatcctaa", "aacaacaa", "aacttcaa", "aacggcaa", "aagaagaa", "aagttgaa", "aagccgaa", "ataccata", "ataggata", "attaatta", "attggtta", "attcctta", "atcaacta", "atcttcta", "atcggcta", "atgaagta", "atgttgta", "atgccgta", "acattaca", "acaggaca", "actaatca", "actggtca", "actcctca", "accaacca", "accttcca", "accggcca", "acgaagca", "acgttgca", "acgccgca", "agattaga", "agaccaga", "agtaatga", "agtggtga", "agtcctga", "agcaacga", "agcttcga", "agcggcga", "aggaagga", "aggttgga", "aggccgga", "ttattatt", "ttaccatt", "ttaggatt", "tttaattt", "tttggttt", "tttccttt", "ttcaactt", "ttcttctt", "ttcggctt", "ttgaagtt", "ttgttgtt", "ttgccgtt", "taattaat", "taaccaat", "taaggaat", "tatggtat", "tatcctat", "tacaacat", "tacttcat", "tacggcat", "tagaagat", "tagttgat", "tagccgat", "tgattagt", "tgaccagt", "tgaggagt", "tgtaatgt", "tgtcctgt", "tgcaacgt", "tgcttcgt", "tgcggcgt", "tggaaggt", "tggttggt", "tggccggt", "tcattact", "tcaccact", "tcaggact", "tctaatct", "tctggtct", "tccaacct", "tccttcct", "tccggcct", "tcgaagct", "tcgttgct", "tcgccgct", "ccattacc", "ccaccacc", "ccaggacc", "cctaatcc", "cctggtcc", "cctcctcc", "cccaaccc", "cccttccc", "cccggccc", "ccgaagcc", "ccgttgcc", "ccgccgcc", "caattaac", "caaccaac", "caaggaac", "cataatac", "catggtac", "catcctac", "cacttcac", "cacggcac", "cagaagac", "cagttgac", "cagccgac", "ctattatc", "ctaccatc", "ctaggatc", "cttaattc", "cttggttc", "cttccttc", "ctcaactc", "ctcggctc", "ctgaagtc", "ctgttgtc", "ctgccgtc", "cgattagc", "cgaccagc", "cgaggagc", "cgtaatgc", "cgtggtgc", "cgtcctgc", "cgcaacgc", "cgcttcgc", "cggaaggc", "cggttggc", "cggccggc", "ggattagg", "ggaccagg", "ggaggagg", "ggtaatgg", "ggtggtgg", "ggtcctgg", "ggcaacgg", "ggcttcgg", "ggcggcgg", "gggaaggg", "gggttggg", "gggccggg", "gaattaag", "gaaccaag", "gaaggaag", "gataatag", "gatggtag", "gatcctag", "gacaacag", "gacttcag", "gacggcag", "gagttgag", "gagccgag", "gtattatg", "gtaccatg", "gtaggatg", "gttaattg", "gttggttg", "gttccttg", "gtcaactg", "gtcttctg", "gtcggctg", "gtgaagtg", "gtgccgtg", "gcattacg", "gcaccacg", "gcaggacg", "gctaatcg", "gctggtcg", "gctcctcg", "gccaaccg", "gccttccg", "gccggccg", "gcgaagcg", "gcgttgcg"};
