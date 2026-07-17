@@ -163,42 +163,78 @@ public class GeneDistance {
             System.out.println("Running...");
             SequencesSimilarity s1 = new SequencesSimilarity(model);
             s1.SetTag(tag);
+
+            // -contain streams the files and keeps only the sketches, never the
+            // sequences, so its memory is bounded whatever the genome size.
+            if (contain != 0) {
+                long[] lens = StreamingFasta.recordLengths(infiles);
+                int nseq = lens.length;
+                if (nseq == 0) {
+                    System.out.println("No sequences found to process.");
+                    return USAGE_ERROR;
+                }
+                long longest = 0;
+                for (long L : lens) {
+                    if (L > longest) {
+                        longest = L;
+                    }
+                }
+                int k = (ksize == AUTO_K) ? SequencesSimilarity.containmentK(longest) : ksize;
+                int sc = (scaled == AUTO_SCALE) ? autoScaled(longest) : scaled;
+                System.out.println("Sequences: " + nseq + ", k=" + k
+                        + (ksize == AUTO_K ? " (chosen for the longest sequence, " + longest + " bp)" : "")
+                        + (sc > 1 ? ", FracMinHash scaled=" + sc + (scaled == AUTO_SCALE ? " (chosen for size)" : "") : ""));
+                s1.SetPaths(folder, "_c" + k + (sc > 1 ? "s" + sc : ""));
+                s1.RunContainmentStream(infiles, k, sc);
+                System.out.println("Report: " + s1.getReportFile());
+                System.out.println("MEGA:   " + s1.getMegaFile());
+                long t = (System.nanoTime() - startTime) / 1000000;
+                System.out.println("Time taken: " + (t / 1000) + "." + String.format("%03d", t % 1000) + " seconds");
+                return OK;
+            }
+
+            // -scan streams the subjects one at a time, so the corpus is never all
+            // in memory: only the query index and the subject being scanned.
+            if (scan != 0) {
+                long[] lens = StreamingFasta.recordLengths(infiles);
+                int nseq = lens.length;
+                if (nseq == 0) {
+                    System.out.println("No sequences found to process.");
+                    return USAGE_ERROR;
+                }
+                if (scan > nseq) {
+                    System.err.println("There is no sequence " + scan + ": the input holds " + nseq + ".");
+                    return USAGE_ERROR;
+                }
+                if (nseq < 2) {
+                    System.err.println("A scan needs the query and at least one sequence to look through.");
+                    return USAGE_ERROR;
+                }
+                long longest = 0;
+                for (long L : lens) {
+                    if (L > longest) {
+                        longest = L;
+                    }
+                }
+                int k = (ksize == AUTO_K) ? SequencesSimilarity.containmentK(longest) : ksize;
+                int sc = (scaled == AUTO_SCALE) ? autoScaled(longest) : scaled;
+                System.out.println("Sequences: " + nseq + ", k=" + k
+                        + (ksize == AUTO_K ? " (chosen for the longest sequence, " + longest + " bp)" : "")
+                        + (sc > 1 ? ", FracMinHash scaled=" + sc + (scaled == AUTO_SCALE ? " (chosen for size)" : "") : ""));
+                s1.SetPaths(folder, "_scan" + k + (sc > 1 ? "s" + sc : ""));
+                s1.RunScanStream(infiles, scan - 1, k, sc);
+                System.out.println("Report: " + s1.getReportFile());
+                long t = (System.nanoTime() - startTime) / 1000000;
+                System.out.println("Time taken: " + (t / 1000) + "." + String.format("%03d", t % 1000) + " seconds");
+                return OK;
+            }
+
             s1.SetFolder(baseName, infiles, folder);
 
             int nseq = s1.getSequenceCount();
             if (nseq == 0) {
                 System.out.println("No sequences found to process.");
                 return USAGE_ERROR;
-            }
-
-            if (contain != 0 || scan != 0) {
-                int k = (ksize == AUTO_K) ? SequencesSimilarity.containmentK(s1.getLongestSequence()) : ksize;
-                int sc = (scaled == AUTO_SCALE) ? autoScaled(s1.getLongestSequence()) : scaled;
-                System.out.println("Sequences: " + nseq + ", k=" + k
-                        + (ksize == AUTO_K ? " (chosen for the longest sequence, " + s1.getLongestSequence() + " bp)" : "")
-                        + (sc > 1 ? ", FracMinHash scaled=" + sc + (scaled == AUTO_SCALE ? " (chosen for size)" : "") : ""));
-
-                String sfx = (sc > 1) ? "s" + sc : "";
-                if (scan != 0) {
-                    if (scan > nseq) {
-                        System.err.println("There is no sequence " + scan + ": the input holds " + nseq + ".");
-                        return USAGE_ERROR;
-                    }
-                    if (nseq < 2) {
-                        System.err.println("A scan needs the query and at least one sequence to look through.");
-                        return USAGE_ERROR;
-                    }
-                    s1.SetSuffix("_scan" + k + sfx);
-                    s1.RunScan(k, scan - 1, sc);
-                } else {
-                    s1.SetSuffix("_c" + k + sfx);
-                    s1.RunContainment(k, sc);
-                    System.out.println("MEGA:   " + s1.getMegaFile());
-                }
-                System.out.println("Report: " + s1.getReportFile());
-                long t = (System.nanoTime() - startTime) / 1000000;
-                System.out.println("Time taken: " + (t / 1000) + "." + String.format("%03d", t % 1000) + " seconds");
-                return OK;
             }
 
             System.out.println("Sequences: " + nseq + ", k-mers: " + s1.getKmerCount());

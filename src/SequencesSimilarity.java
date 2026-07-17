@@ -116,6 +116,13 @@ public final class SequencesSimilarity {
         }
     }
 
+    /** Names the report files for a streaming mode that never calls SetFolder. */
+    public void SetPaths(String filePath, String sfx) {
+        basePath = filePath;
+        reportfile = filePath + sfx + ".xls";
+        megafile = filePath + sfx + ".meg";
+    }
+
     public int getLongestSequence() {
         int n = 0;
         for (String s : seq) {
@@ -131,29 +138,29 @@ public final class SequencesSimilarity {
         reportfile = filePath + sfx + ".xls";  //+ "result.xls"
         megafile = filePath + sfx + ".meg";    //+ "result.mega"
 
-        List<String> seqs = new ArrayList<>();
-        List<String> names = new ArrayList<>();
+        final List<String> seqs = new ArrayList<>();
+        final List<String> names = new ArrayList<>();
 
         for (String infile : tfiles) {
-            if (infile == null) {
-                continue;
-            }
-            try {
+            if (infile != null) {
                 System.out.println("Target file: " + infile);
-                byte[] binaryArray = Files.readAllBytes(Paths.get(infile));
-                ReadingSequencesFiles rf = new ReadingSequencesFiles(binaryArray);
-                if (rf.getNseq() == 0) {
-                    System.out.println("There is no sequence(s).\nFile format in Fasta:\n>header\nsequence here\n\nIn FASTA format the line before the nucleotide sequence, called the FASTA definition line, must begin with a carat (\">\"), followed by a unique SeqID (sequence identifier).\nThe line after the FASTA definition line begins the nucleotide sequence.\n");
-                } else {
-                    seqs.addAll(Arrays.asList(rf.getSequences()));
-                    names.addAll(Arrays.asList(rf.getNames()));
-                    if (rf.getNseq() > 1) {
-                        System.out.println("Target FASTA sequences = " + rf.getNseq());
-                    }
-                }
-            } catch (IOException e) {
-                System.err.println("Failed to open file: " + infile);
             }
+        }
+        // Streamed record by record, so a FASTA larger than 2 GB - which
+        // Files.readAllBytes cannot hold in one byte[] - is read all the same.
+        // The records are identical, byte for byte, to the old whole-file reader.
+        try {
+            StreamingFasta.forEachRecord(tfiles, (name, s) -> {
+                names.add(name);
+                seqs.add(s);
+            });
+        } catch (IOException e) {
+            System.err.println("Failed to read the input: " + e.getMessage());
+        }
+        if (seqs.isEmpty()) {
+            System.out.println("There is no sequence(s).\nFile format in Fasta:\n>header\nsequence here\n\nIn FASTA format the line before the nucleotide sequence, called the FASTA definition line, must begin with a carat (\">\"), followed by a unique SeqID (sequence identifier).\nThe line after the FASTA definition line begins the nucleotide sequence.\n");
+        } else if (seqs.size() > 1) {
+            System.out.println("Target FASTA sequences = " + seqs.size());
         }
         seq = seqs.toArray(new String[0]);
         sname = names.toArray(new String[0]);
@@ -410,8 +417,8 @@ public final class SequencesSimilarity {
      * that a diverged copy would lose all of its k-mers (a k-mer survives a
      * divergence d with probability (1-d)^k). Mash, Ondov et al. (2016), eq. 2.
      */
-    public static int containmentK(int longest) {
-        int k = (int) Math.ceil(Math.log(Math.max(1, longest) * 99.0) / Math.log(4));
+    public static int containmentK(long longest) {
+        int k = (int) Math.ceil(Math.log(Math.max(1L, longest) * 99.0) / Math.log(4));
         return Math.max(11, Math.min(24, k | 1));   // odd k: a k-mer cannot be its own reverse complement
     }
 
@@ -451,8 +458,40 @@ public final class SequencesSimilarity {
         final int nseq = seq.length;
         final long maxHash = maxHashForScale(scaled);
         final long[][] ks = new long[nseq][];
-        IntStream.range(0, nseq).parallel().forEach(j -> ks[j] = canonical(seq[j], k, maxHash));
+        final long[] lengths = new long[nseq];
+        IntStream.range(0, nseq).parallel().forEach(j -> {
+            ks[j] = canonical(seq[j], k, maxHash);
+            lengths[j] = seq[j].length();
+        });
+        writeContainment(sname, lengths, ks, k, scaled);
+    }
 
+    /**
+     * Containment with the k-mer sets built by streaming the files, so the
+     * sequences are never held in memory - a 2 Gb genome costs only its sketch,
+     * whatever the number of chromosomes. The result is byte for byte the one the
+     * in-memory {@link #RunContainment(int,int)} produces on the same input.
+     */
+    public void RunContainmentStream(String[] files, int k, int scaled) throws IOException {
+        final long maxHash = maxHashForScale(scaled);
+        final List<String> names = new ArrayList<>();
+        final List<Long> lens = new ArrayList<>();
+        final List<long[]> sk = new ArrayList<>();
+        StreamingFasta.forEachSketch(files, k, maxHash, (name, length, sketch) -> {
+            names.add(name);
+            lens.add(length);
+            sk.add(sketch);
+        });
+        final int nseq = names.size();
+        final long[] lengths = new long[nseq];
+        for (int i = 0; i < nseq; i++) {
+            lengths[i] = lens.get(i);
+        }
+        writeContainment(names.toArray(new String[0]), lengths, sk.toArray(new long[0][]), k, scaled);
+    }
+
+    private void writeContainment(String[] names, long[] lengths, long[][] ks, int k, int scaled) throws IOException {
+        final int nseq = names.length;
         final int[][] shared = new int[nseq][nseq];
         IntStream.range(0, nseq).parallel().forEach(i -> {
             for (int j = i + 1; j < nseq; j++) {
@@ -464,7 +503,7 @@ public final class SequencesSimilarity {
 
         final String[] xname = new String[nseq];
         for (int j = 0; j < nseq; j++) {
-            xname[j] = sname[j].replace(' ', '_').replace(',', '_');
+            xname[j] = names[j].replace(' ', '_').replace(',', '_');
         }
 
         try (BufferedWriter w = newWriter(reportfile)) {
@@ -476,7 +515,7 @@ public final class SequencesSimilarity {
             sr.append("\n\n");
             sr.append("ID\tlength\t").append(scaled > 1 ? "sketch kmers" : "distinct kmers").append("\n");
             for (int j = 0; j < nseq; j++) {
-                sr.append(xname[j]).append("\t").append(seq[j].length()).append("\t").append(ks[j].length).append("\n");
+                sr.append(xname[j]).append("\t").append(lengths[j]).append("\t").append(ks[j].length).append("\n");
                 flush(w, sr);
             }
             sr.append("\n\n");
@@ -518,7 +557,7 @@ public final class SequencesSimilarity {
             mg.append("#mega\n");
             mg.append("!Format DataType=Distance DataFormat=LowerLeft NTaxa=").append(nseq).append(";\n\n");
             for (int j = 0; j < nseq; j++) {
-                String s = sname[j];
+                String s = names[j];
                 if (s.length() > 48) {
                     s = s.substring(0, 48);
                 }
@@ -605,32 +644,20 @@ public final class SequencesSimilarity {
      */
     public void RunScan(int k, int query, int scaled) throws IOException {
         final int nseq = seq.length;
-        final String q = seq[query];
         final long maxHash = maxHashForScale(scaled);
         final boolean sketch = (maxHash != -1L);
 
-        final long[] qk = canonical(q, k, maxHash);
-        final HashMap<Long, Integer> qi = new HashMap<>(2 * qk.length);
-        for (int i = 0; i < qk.length; i++) {
-            qi.put(qk[i], i);
-        }
-        final int nq = qk.length;                       // distinct k-mers of the query
-        final int window = q.length();
+        final long[] qk = canonical(seq[query], k, maxHash);
+        final HashMap<Long, Integer> qi = queryIndex(qk);
+        final int nq = qk.length;
+        final int window = seq[query].length();
 
         System.out.println("Query: " + sname[query] + " (" + window + " bp, " + nq + " distinct k-mers of length " + k + ")");
         if (nq == 0) {
-            System.out.println("The query holds no k-mer of that length: nothing to look for.");
-            try (BufferedWriter w = newWriter(reportfile)) {   // the caller prints this path: leave a file there
-                w.write("scan, k=" + k + ", query=" + name(query) + ", window=" + window
-                        + " bp\n\nThe query holds no k-mer of length " + k + ": nothing to look for.\n");
-            }
+            emptyScan(k, name(query), window);
             return;
         }
-
-        final double[] lf = new double[nq + 2];         // log10 of the factorials, for the E-value
-        for (int i = 2; i <= nq + 1; i++) {
-            lf[i] = lf[i - 1] + Math.log10(i);
-        }
+        final double[] lf = factorials(nq);
 
         final List<String> lines = new ArrayList<>();
         final List<String> hits = new ArrayList<>();
@@ -638,139 +665,234 @@ public final class SequencesSimilarity {
         final List<String> profileOf = new ArrayList<>();
 
         for (int j = 0; j < nseq; j++) {
-            if (j == query) {
+            if (j != query) {
+                scanSubject(sname[j], seq[j], k, scaled, nq, qi, window, lf, maxHash, sketch,
+                        lines, hits, profiles, profileOf);
+            }
+        }
+        reportScan(name(query), window, nq, k, scaled, lines, hits, profiles, profileOf);
+    }
+
+    /**
+     * Scan by streaming the files, so neither the subjects nor the query are ever
+     * all in memory at once: the query is read once for its k-mer index, then each
+     * subject is streamed in, scanned and dropped. Byte for byte the result of the
+     * in-memory {@link #RunScan(int,int,int)} on the same input.
+     */
+    public void RunScanStream(String[] files, int query, int k, int scaled) throws IOException {
+        final long maxHash = maxHashForScale(scaled);
+        final boolean sketch = (maxHash != -1L);
+
+        // pass 1: the query record's own k-mer index (one record held, then dropped)
+        final String[] qName = {""};
+        final long[][] qkHold = {new long[0]};
+        final int[] cur = {0};
+        StreamingFasta.forEachRecord(files, (name, s) -> {
+            if (cur[0] == query) {
+                qName[0] = name;
+                qkHold[0] = canonical(s, k, maxHash);
+            }
+            cur[0]++;
+        });
+        final long[] qk = qkHold[0];
+        final HashMap<Long, Integer> qi = queryIndex(qk);
+        final int nq = qk.length;
+        final int window = (int) recordLength(files, query);
+        final String qx = qName[0].replace(' ', '_').replace(',', '_');
+
+        System.out.println("Query: " + qName[0] + " (" + window + " bp, " + nq + " distinct k-mers of length " + k + ")");
+        if (nq == 0) {
+            emptyScan(k, qx, window);
+            return;
+        }
+        final double[] lf = factorials(nq);
+
+        final List<String> lines = new ArrayList<>();
+        final List<String> hits = new ArrayList<>();
+        final List<int[]> profiles = new ArrayList<>();
+        final List<String> profileOf = new ArrayList<>();
+
+        // pass 2: each subject streamed in, scanned, dropped
+        final int[] jx = {0};
+        StreamingFasta.forEachRecord(files, (name, s) -> {
+            if (jx[0] != query) {
+                scanSubject(name, s, k, scaled, nq, qi, window, lf, maxHash, sketch,
+                        lines, hits, profiles, profileOf);
+            }
+            jx[0]++;
+        });
+        reportScan(qx, window, nq, k, scaled, lines, hits, profiles, profileOf);
+    }
+
+    private static HashMap<Long, Integer> queryIndex(long[] qk) {
+        final HashMap<Long, Integer> qi = new HashMap<>(2 * qk.length);
+        for (int i = 0; i < qk.length; i++) {
+            qi.put(qk[i], i);
+        }
+        return qi;
+    }
+
+    private static double[] factorials(int nq) {
+        final double[] lf = new double[nq + 2];         // log10 of the factorials, for the E-value
+        for (int i = 2; i <= nq + 1; i++) {
+            lf[i] = lf[i - 1] + Math.log10(i);
+        }
+        return lf;
+    }
+
+    private static long recordLength(String[] files, int index) throws IOException {
+        final long[] lens = StreamingFasta.recordLengths(files);
+        return (index >= 0 && index < lens.length) ? lens[index] : 0;
+    }
+
+    private void emptyScan(int k, String queryName, int window) throws IOException {
+        System.out.println("The query holds no k-mer of that length: nothing to look for.");
+        try (BufferedWriter w = newWriter(reportfile)) {
+            w.write("scan, k=" + k + ", query=" + queryName + ", window=" + window
+                    + " bp\n\nThe query holds no k-mer of length " + k + ": nothing to look for.\n");
+        }
+    }
+
+    /**
+     * Walks the window along one subject and appends its best window, its hit
+     * regions and its profile. Identical whether the subject came from memory or a
+     * stream - the only inputs are the subject's name and bases.
+     */
+    private void scanSubject(String rawName, String s, int k, int scaled, int nq,
+            HashMap<Long, Integer> qi, int window, double[] lf, long maxHash, boolean sketch,
+            List<String> lines, List<String> hits, List<int[]> profiles, List<String> profileOf) {
+        final int len = s.length();
+        if (len < k) {
+            return;
+        }
+        final String xn = rawName.replace(' ', '_').replace(',', '_');
+        final int win = Math.min(window, len);      // a subject shorter than the query is taken whole
+        final int wp = win - k + 1;                 // k-mer positions under the window
+        final int nw = len - win + 1;               // windows walked
+
+        // what chance alone puts under a window, and the count a window must reach.
+        // With a sketch only ~wp/scaled positions are tested and each distinct
+        // sketched k-mer is one of ~4^k/scaled, so both terms carry the factor;
+        // at scaled == 1 this is the exact expression.
+        final double x = Math.pow(4, -k) * scaled;
+        final double wpEff = wp / (double) scaled;
+        final double lambda = Math.max(1e-12, nq * -Math.expm1(wpEff * Math.log1p(-x)));
+        final int floor = Math.max(5, (int) Math.ceil(10 * lambda));
+
+        final int gap = Math.max(100, win / 10);    // k-mers farther apart than this are not one thing
+        final int[] cnt = new int[nq];
+        final int[] ring = new int[wp];
+        final int stride = Math.max(1, nw / 2000);
+        final int[] profile = new int[(nw + stride - 1) / stride];
+
+        int distinct = 0, best = 0, bestAt = 0;
+        int start = -1, peak = 0, peakAt = 0;       // the stretch being followed
+        final List<int[]> found = new ArrayList<>();
+        int[] hit = new int[64];                    // where a k-mer of the query is met, in order
+        int nhit = 0;
+
+        long fwd = 0, rev = 0;
+        int valid = 0;
+        final long mask = (k == 32) ? -1L : ((1L << (2 * k)) - 1);
+        final int top = 2 * (k - 1);
+
+        for (int i = 0; i < len; i++) {
+            final char c = s.charAt(i);
+            final int b = (c < 128) ? BASE[c] : -1;
+            if (b < 0) {
+                valid = 0;
+                fwd = 0;
+                rev = 0;
+            } else {
+                fwd = ((fwd << 2) | b) & mask;
+                rev = (rev >>> 2) | ((long) (3 - b) << top);
+                if (valid < k) {
+                    valid++;
+                }
+            }
+            if (i < k - 1) {
                 continue;
             }
-            final String s = seq[j];
-            final int len = s.length();
-            if (len < k) {
+            final int p = i - k + 1;                // the k-mer starting here
+            int idx = -1;
+            if (valid == k) {
+                final long can = Math.min(fwd, rev);
+                // a sketched k-mer of the subject can only match the query sketch
+                // if it passes the same hash filter; skip the lookup otherwise
+                if (!sketch || Long.compareUnsigned(mix64(can), maxHash) <= 0) {
+                    final Integer of = qi.get(can);
+                    if (of != null) {
+                        idx = of;
+                    }
+                }
+            }
+
+            final int slot = p % wp;
+            if (p >= wp) {                          // this one leaves the window
+                final int old = ring[slot];
+                if (old >= 0 && --cnt[old] == 0) {
+                    distinct--;
+                }
+            }
+            ring[slot] = idx;
+            if (idx >= 0) {
+                if (cnt[idx]++ == 0) {
+                    distinct++;
+                }
+                if (nhit == hit.length) {
+                    hit = Arrays.copyOf(hit, 2 * nhit);
+                }
+                hit[nhit++] = p;
+            }
+            if (p < wp - 1) {
                 continue;
             }
-            final int win = Math.min(window, len);      // a subject shorter than the query is taken whole
-            final int wp = win - k + 1;                 // k-mer positions under the window
-            final int nw = len - win + 1;               // windows walked
 
-            // what chance alone puts under a window, and the count a window must reach.
-            // With a sketch only ~wp/scaled positions are tested and each distinct
-            // sketched k-mer is one of ~4^k/scaled, so both terms carry the factor;
-            // at scaled == 1 this is the exact expression.
-            final double x = Math.pow(4, -k) * scaled;
-            final double wpEff = wp / (double) scaled;
-            final double lambda = Math.max(1e-12, nq * -Math.expm1(wpEff * Math.log1p(-x)));
-            final int floor = Math.max(5, (int) Math.ceil(10 * lambda));
-
-            final int gap = Math.max(100, win / 10);    // k-mers farther apart than this are not one thing
-            final int[] cnt = new int[nq];
-            final int[] ring = new int[wp];
-            final int stride = Math.max(1, nw / 2000);
-            final int[] profile = new int[(nw + stride - 1) / stride];
-
-            int distinct = 0, best = 0, bestAt = 0;
-            int start = -1, peak = 0, peakAt = 0;       // the stretch being followed
-            final List<int[]> found = new ArrayList<>();
-            int[] hit = new int[64];                    // where a k-mer of the query is met, in order
-            int nhit = 0;
-
-            long fwd = 0, rev = 0;
-            int valid = 0;
-            final long mask = (k == 32) ? -1L : ((1L << (2 * k)) - 1);
-            final int top = 2 * (k - 1);
-
-            for (int i = 0; i < len; i++) {
-                final char c = s.charAt(i);
-                final int b = (c < 128) ? BASE[c] : -1;
-                if (b < 0) {
-                    valid = 0;
-                    fwd = 0;
-                    rev = 0;
-                } else {
-                    fwd = ((fwd << 2) | b) & mask;
-                    rev = (rev >>> 2) | ((long) (3 - b) << top);
-                    if (valid < k) {
-                        valid++;
-                    }
-                }
-                if (i < k - 1) {
-                    continue;
-                }
-                final int p = i - k + 1;                // the k-mer starting here
-                int idx = -1;
-                if (valid == k) {
-                    final long can = Math.min(fwd, rev);
-                    // a sketched k-mer of the subject can only match the query sketch
-                    // if it passes the same hash filter; skip the lookup otherwise
-                    if (!sketch || Long.compareUnsigned(mix64(can), maxHash) <= 0) {
-                        final Integer of = qi.get(can);
-                        if (of != null) {
-                            idx = of;
-                        }
-                    }
-                }
-
-                final int slot = p % wp;
-                if (p >= wp) {                          // this one leaves the window
-                    final int old = ring[slot];
-                    if (old >= 0 && --cnt[old] == 0) {
-                        distinct--;
-                    }
-                }
-                ring[slot] = idx;
-                if (idx >= 0) {
-                    if (cnt[idx]++ == 0) {
-                        distinct++;
-                    }
-                    if (nhit == hit.length) {
-                        hit = Arrays.copyOf(hit, 2 * nhit);
-                    }
-                    hit[nhit++] = p;
-                }
-                if (p < wp - 1) {
-                    continue;
-                }
-
-                final int w = p - wp + 1;               // the window starts on this base
-                if (w % stride == 0) {
-                    profile[w / stride] = distinct;
-                }
-                if (distinct > best) {
-                    best = distinct;
-                    bestAt = w;
-                }
-                if (distinct >= floor) {                // follow the stretch while it lasts
-                    if (start < 0) {
-                        start = w;
-                        peak = 0;
-                    }
-                    if (distinct > peak) {
-                        peak = distinct;
-                        peakAt = w;
-                    }
-                } else if (start >= 0) {
-                    found.add(region(hit, nhit, start, w - 2 + wp, k, len, gap, peak, peakAt));
-                    start = -1;
-                }
+            final int w = p - wp + 1;               // the window starts on this base
+            if (w % stride == 0) {
+                profile[w / stride] = distinct;
             }
-            if (start >= 0) {
-                found.add(region(hit, nhit, start, len - k, k, len, gap, peak, peakAt));
+            if (distinct > best) {
+                best = distinct;
+                bestAt = w;
             }
-
-            final double e = evalue(best, lambda, nw, lf);
-            lines.add(name(j) + "\t" + len + "\t" + nw + "\t" + (bestAt + 1) + "\t"
-                    + Math.round(100.0 * best / nq) + "\t" + Math.round(100 * identityOf(best, nq, k, lambda)) + "\t"
-                    + best + "\t" + String.format(Locale.US, "%.3g", lambda) + "\t" + String.format(Locale.US, "%.2g", e));
-
-            for (int[] r : found) {
-                final double ev = evalue(r[2], lambda, nw, lf);
-                if (ev < 0.01) {
-                    hits.add(name(j) + "\t" + (r[0] + 1) + "\t" + (r[1] + 1) + "\t" + (r[1] - r[0] + 1) + "\t"
-                            + (r[3] + 1) + "\t" + Math.round(100.0 * r[2] / nq) + "\t"
-                            + Math.round(100 * identityOf(r[2], nq, k, lambda)) + "\t" + String.format(Locale.US, "%.2g", ev));
+            if (distinct >= floor) {                // follow the stretch while it lasts
+                if (start < 0) {
+                    start = w;
+                    peak = 0;
                 }
+                if (distinct > peak) {
+                    peak = distinct;
+                    peakAt = w;
+                }
+            } else if (start >= 0) {
+                found.add(region(hit, nhit, start, w - 2 + wp, k, len, gap, peak, peakAt));
+                start = -1;
             }
-            profiles.add(profile);
-            profileOf.add(name(j) + "\t" + stride);
+        }
+        if (start >= 0) {
+            found.add(region(hit, nhit, start, len - k, k, len, gap, peak, peakAt));
         }
 
+        final double e = evalue(best, lambda, nw, lf);
+        lines.add(xn + "\t" + len + "\t" + nw + "\t" + (bestAt + 1) + "\t"
+                + Math.round(100.0 * best / nq) + "\t" + Math.round(100 * identityOf(best, nq, k, lambda)) + "\t"
+                + best + "\t" + String.format(Locale.US, "%.3g", lambda) + "\t" + String.format(Locale.US, "%.2g", e));
+
+        for (int[] r : found) {
+            final double ev = evalue(r[2], lambda, nw, lf);
+            if (ev < 0.01) {
+                hits.add(xn + "\t" + (r[0] + 1) + "\t" + (r[1] + 1) + "\t" + (r[1] - r[0] + 1) + "\t"
+                        + (r[3] + 1) + "\t" + Math.round(100.0 * r[2] / nq) + "\t"
+                        + Math.round(100 * identityOf(r[2], nq, k, lambda)) + "\t" + String.format(Locale.US, "%.2g", ev));
+            }
+        }
+        profiles.add(profile);
+        profileOf.add(xn + "\t" + stride);
+    }
+
+    private void reportScan(String queryName, int window, int nq, int k, int scaled,
+            List<String> lines, List<String> hits, List<int[]> profiles, List<String> profileOf) throws IOException {
         System.out.println(hits.isEmpty() ? "No region of any sequence holds the query (E < 0.01)."
                 : (hits.size() + " region(s) hold the query. See " + reportfile));
         for (int i = 0; i < Math.min(10, hits.size()); i++) {
@@ -785,7 +907,7 @@ public final class SequencesSimilarity {
             if (scaled > 1) {
                 sr.append(", FracMinHash scaled=").append(scaled).append(" (estimated)");
             }
-            sr.append(", query=").append(name(query))
+            sr.append(", query=").append(queryName)
               .append(", window=").append(window).append(scaled > 1 ? " bp, sketch k-mers of the query=" : " bp, distinct k-mers of the query=").append(nq).append("\n\n");
 
             sr.append("best window of each sequence\n");

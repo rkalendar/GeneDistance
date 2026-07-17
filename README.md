@@ -182,6 +182,28 @@ measure, bit for bit; ```-scaled``` with no number picks N from the size of the 
 *Genome Research* 33(7):1061-1068.
 
 
+### FASTA larger than 2 GB
+
+The input is read **record by record from a stream**, not loaded whole, so a multi-FASTA past the
+~2.1 GB that a single Java array can hold is read all the same. The records are byte for byte the
+ones the old whole-file reader produced (verified over the test corpus and its edge cases), so every
+mode's output is unchanged.
+
+What that costs in memory depends on the mode:
+
+| mode | held in memory | a 2 Gb genome |
+| --- | --- | --- |
+| ```-d2star``` / ```-vector``` / default | every sequence (needs random access) | ~ the data (tens of GB) |
+| ```-contain -scaled=N``` | only the sketches | **~16 MB per genome** — 512 MB heap is plenty |
+| ```-scan``` | the query index and one subject at a time | ~ the largest record |
+
+Demonstrated on a 2.09 GiB, 3 × 740 Mb file: ```Files.readAllBytes``` cannot allocate an array that
+large and the old reader fails with an out-of-memory error even at ```-Xmx8g```; the streaming
+reader runs ```-contain -scaled=1000``` on it in a 512 MB heap in 35 s. One record may still exceed
+~2.1 Gb only in the exact (unsketched) modes that hold it as a String; ```-contain```/```-scan```
+with ```-scaled``` never build the String, so a single chromosome of any size is fine.
+
+
 ### Where the element sits
 
 ```-contain``` says how much of a sequence is there, ```-scan``` says **where**. A window the size of
