@@ -78,6 +78,7 @@ The full list of the options is printed by:
 | ```-contain``` | **containment**: how much of each sequence occurs in each other one, on the whole k-mer space. Finds a short element inside a long sequence |
 | ```-scan```, ```-scan=N``` | **where** each sequence holds the query: a window the size of the query is walked along them. The query is the first sequence of the input, or the N-th |
 | ```-ksize=K``` | the k of the exact k-mers ```-contain``` and ```-scan``` use (6-31). Chosen for the length of the sequences unless given |
+| ```-scaled=N``` | **FracMinHash** for ```-contain``` / ```-scan```: keep only ~1/N of the k-mers so a 2 Gb genome fits in memory. ```N=1``` is exact; ```-scaled``` or ```-scaled=auto``` chooses N for the size |
 | ```-kmerstat``` | report the k-mer distances of each sequence, instead of comparing them |
 | ```-kmer2stat``` | report the k-mer distances averaged over all the target sequences |
 | ```-h```, ```--help``` | print the help and exit |
@@ -156,7 +157,29 @@ The report also estimates the identity of the shared part, *p = C*<sup>1/k</sup>
 where the shared k-mers are no more than chance would give.
 
 ```-contain``` keeps the k-mers of every sequence in memory, about 8 bytes per base, so a folder of
-whole genomes wants ```java -Xmx8g -jar ...```.
+whole genomes wants ```java -Xmx8g -jar ...``` — or a **FracMinHash sketch** to bound that.
+
+
+### Chromosome-scale input (up to 2 Gb): ```-scaled```
+
+The exact ```-contain``` / ```-scan``` hold every distinct k-mer, ~8 bytes each, so a 2 Gb genome
+needs ~16 GB per sequence. ```-scaled=N``` keeps only the k-mers whose hash falls in the bottom
+1/N of the hash space (a FracMinHash sketch, as in Mash / sourmash), so the set shrinks by N while
+the containment estimated from the kept fraction stays unbiased. Measured on two related 50 Mb
+sequences:
+
+| | heap needed | time | containment | identity |
+| --- | --- | --- | --- | --- |
+| ```-contain``` (exact) | ~2 GB | 8.6 s | 8% | 86% |
+| ```-contain -scaled=1000``` | **~200 MB** | **1.0 s** | 8% | 86% |
+
+Same numbers, a tenth of the memory and a tenth of the time. At ```-scaled=1000``` a 2 Gb genome's
+sketch is ~2 M hashes (~16 MB) instead of ~16 GB. ```-scaled=1``` (the default) is the exact
+measure, bit for bit; ```-scaled``` with no number picks N from the size of the input. Reports go to
+```_cKsN.*``` / ```_scanKsN.*``` so a sketch run never overwrites an exact one.
+
+*FracMinHash*: Irber L et al. (2022) *sourmash*; Hera MR, Pierce-Ward NT, Koslicki D (2023)
+*Genome Research* 33(7):1061-1068.
 
 
 ### Where the element sits

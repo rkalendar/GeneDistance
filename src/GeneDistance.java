@@ -25,6 +25,7 @@ public class GeneDistance {
         int contain = 0;     // 1 for a containment run
         int scan = 0;        // the sequence to look for, 1-based, in a scan
         int ksize = AUTO_K;  // the k of the exact k-mers those two modes use
+        int scaled = 1;      // FracMinHash downsampling for -contain/-scan (1 = exact); AUTO_SCALE = choose it
 
         for (String arg : args) {
             String a = arg.trim();
@@ -74,6 +75,10 @@ public class GeneDistance {
                 scan = queryIndex(opt.substring(5).trim(), a);
             } else if (opt.startsWith("ksize=")) {
                 ksize = exactK(opt.substring(6).trim(), a);
+            } else if (opt.equals("scaled")) {
+                scaled = AUTO_SCALE;
+            } else if (opt.startsWith("scaled=")) {
+                scaled = scaledOf(opt.substring(7).trim(), a);
             } else if (opt.startsWith("kmer=")) {
                 kmer = model(opt.substring(5).trim(), a);
             } else {
@@ -148,10 +153,10 @@ public class GeneDistance {
             files.add(infile);
         }
 
-        System.exit(SaveResult(KmerCounter, statistic, contain, scan, ksize, tag, kmer, baseName, files.toArray(new String[0]), outBase));
+        System.exit(SaveResult(KmerCounter, statistic, contain, scan, ksize, scaled, tag, kmer, baseName, files.toArray(new String[0]), outBase));
     }
 
-    private static int SaveResult(int KmerCounter, int statistic, int contain, int scan, int ksize,
+    private static int SaveResult(int KmerCounter, int statistic, int contain, int scan, int ksize, int scaled,
             String tag, int model, String baseName, String[] infiles, String folder) {
         try {
             long startTime = System.nanoTime();
@@ -168,9 +173,12 @@ public class GeneDistance {
 
             if (contain != 0 || scan != 0) {
                 int k = (ksize == AUTO_K) ? SequencesSimilarity.containmentK(s1.getLongestSequence()) : ksize;
+                int sc = (scaled == AUTO_SCALE) ? autoScaled(s1.getLongestSequence()) : scaled;
                 System.out.println("Sequences: " + nseq + ", k=" + k
-                        + (ksize == AUTO_K ? " (chosen for the longest sequence, " + s1.getLongestSequence() + " bp)" : ""));
+                        + (ksize == AUTO_K ? " (chosen for the longest sequence, " + s1.getLongestSequence() + " bp)" : "")
+                        + (sc > 1 ? ", FracMinHash scaled=" + sc + (scaled == AUTO_SCALE ? " (chosen for size)" : "") : ""));
 
+                String sfx = (sc > 1) ? "s" + sc : "";
                 if (scan != 0) {
                     if (scan > nseq) {
                         System.err.println("There is no sequence " + scan + ": the input holds " + nseq + ".");
@@ -180,11 +188,11 @@ public class GeneDistance {
                         System.err.println("A scan needs the query and at least one sequence to look through.");
                         return USAGE_ERROR;
                     }
-                    s1.SetSuffix("_scan" + k);
-                    s1.RunScan(k, scan - 1);
+                    s1.SetSuffix("_scan" + k + sfx);
+                    s1.RunScan(k, scan - 1, sc);
                 } else {
-                    s1.SetSuffix("_c" + k);
-                    s1.RunContainment(k);
+                    s1.SetSuffix("_c" + k + sfx);
+                    s1.RunContainment(k, sc);
                     System.out.println("MEGA:   " + s1.getMegaFile());
                 }
                 System.out.println("Report: " + s1.getReportFile());
@@ -224,6 +232,30 @@ public class GeneDistance {
     }
 
     private static final int AUTO_K = -1;
+    private static final int AUTO_SCALE = -1;
+
+    /** Downsampling that keeps the biggest sketch near a couple million k-mers. */
+    private static int autoScaled(long longest) {
+        long sc = Math.round(longest / 2_000_000.0);
+        return (int) Math.max(1, Math.min(100_000, sc));
+    }
+
+    private static int scaledOf(String value, String arg) {
+        if (value.equalsIgnoreCase("auto") || value.isEmpty()) {
+            return AUTO_SCALE;
+        }
+        int s;
+        try {
+            s = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            s = 0;
+        }
+        if (s < 1 || s > 1_000_000) {
+            fail("The scaled of " + arg + " must be between 1 and 1000000 "
+                    + "(1 = exact; ~1000 fits a 2 Gb genome). Or -scaled=auto to choose it for the size.");
+        }
+        return s;
+    }
 
     private static int exactK(String value, String arg) {
         int k;
@@ -305,6 +337,10 @@ public class GeneDistance {
         System.out.println("  -ksize=K     the k that -contain and -scan use (6-31, 11-16 suits most cases).");
         System.out.println("               Left out, it is chosen for the length of the sequences. Note that");
         System.out.println("               -kmer= names one of the sets above and does not apply to those two;");
+        System.out.println("  -scaled=N    FracMinHash for -contain / -scan: keep only ~1/N of the k-mers, so");
+        System.out.println("               a 2 Gb genome's set shrinks by N (from ~16 GB to ~16 MB at N=1000)");
+        System.out.println("               while the containment stays an unbiased estimate. N=1 is exact;");
+        System.out.println("               -scaled (or -scaled=auto) chooses N for the size of the input;");
         System.out.println("  -d2star      compare the k-mer frequencies rather than their spacing, each count");
         System.out.println("               centred on the base composition of its own sequence (the d2* measure).");
         System.out.println("               Use it whenever the sequences differ widely in length: the default");

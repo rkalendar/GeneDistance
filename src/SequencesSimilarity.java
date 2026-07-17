@@ -437,9 +437,21 @@ public final class SequencesSimilarity {
      * containments of a pair.
      */
     public void RunContainment(int k) throws IOException {
+        RunContainment(k, 1);
+    }
+
+    /**
+     * Containment with a FracMinHash sketch: only k-mers whose hash falls in the
+     * bottom 1/{@code scaled} of the hash space are kept, so a 2 Gb genome's set
+     * shrinks by that factor - from ~16 GB to ~16 MB at scaled = 1000 - while the
+     * containment estimated from the kept fraction stays unbiased. {@code scaled
+     * = 1} keeps every k-mer, the exact measure, byte for byte as before.
+     */
+    public void RunContainment(int k, int scaled) throws IOException {
         final int nseq = seq.length;
+        final long maxHash = maxHashForScale(scaled);
         final long[][] ks = new long[nseq][];
-        IntStream.range(0, nseq).parallel().forEach(j -> ks[j] = canonical(seq[j], k));
+        IntStream.range(0, nseq).parallel().forEach(j -> ks[j] = canonical(seq[j], k, maxHash));
 
         final int[][] shared = new int[nseq][nseq];
         IntStream.range(0, nseq).parallel().forEach(i -> {
@@ -457,8 +469,12 @@ public final class SequencesSimilarity {
 
         try (BufferedWriter w = newWriter(reportfile)) {
             StringBuilder sr = new StringBuilder(1 << 17);
-            sr.append("containment, k=").append(k).append("\n\n");
-            sr.append("ID\tlength\tdistinct kmers\n");
+            sr.append("containment, k=").append(k);
+            if (scaled > 1) {
+                sr.append(", FracMinHash scaled=").append(scaled).append(" (estimated)");
+            }
+            sr.append("\n\n");
+            sr.append("ID\tlength\t").append(scaled > 1 ? "sketch kmers" : "distinct kmers").append("\n");
             for (int j = 0; j < nseq; j++) {
                 sr.append(xname[j]).append("\t").append(seq[j].length()).append("\t").append(ks[j].length).append("\n");
                 flush(w, sr);
@@ -488,7 +504,7 @@ public final class SequencesSimilarity {
             for (int i = 0; i < nseq; i++) {
                 sr.append(xname[i]);
                 for (int j = 0; j < nseq; j++) {
-                    sr.append("\t").append(i == j ? 100 : Math.round(100 * identity(shared[i][j], ks[i].length, ks[j].length, k)));
+                    sr.append("\t").append(i == j ? 100 : Math.round(100 * identity(shared[i][j], ks[i].length, ks[j].length, k, scaled)));
                 }
                 sr.append("\n");
                 flush(w, sr);
@@ -511,7 +527,7 @@ public final class SequencesSimilarity {
             mg.append("\n\n");
             for (int i = 1; i < nseq; i++) {
                 for (int j = 0; j < i; j++) {
-                    final double p = identity(shared[i][j], ks[i].length, ks[j].length, k);
+                    final double p = identity(shared[i][j], ks[i].length, ks[j].length, k, scaled);
                     mg.append(" ").append(String.format(Locale.US, "%.5f", 1 - p));
                 }
                 mg.append("\n");
@@ -540,12 +556,15 @@ public final class SequencesSimilarity {
      * C^(1/k) turns even that into a fine-looking 60%: unless the containment
      * stands well clear of what chance gives, nothing is reported.
      */
-    private static double identity(int shared, int a, int b, int k) {
+    private static double identity(int shared, int a, int b, int k, int scaled) {
         final double c = maxContainment(shared, a, b);
         if (c <= 0 || shared < 5) {
             return 0;
         }
-        final double chance = Math.max(a, b) / Math.pow(4, k);   // a k-mer of the one, met in the other by luck
+        // With a FracMinHash sketch the sets a, b hold ~1/scaled of the real
+        // k-mers, so the real set that competes for a chance match is scaled
+        // times larger. At scaled == 1 this is the exact set and the factor is 1.
+        final double chance = Math.max(a, b) * (double) scaled / Math.pow(4, k);
         if (c <= 10 * chance) {
             return 0;
         }
@@ -572,10 +591,25 @@ public final class SequencesSimilarity {
      * comes below E = 0.01 is called a hit.
      */
     public void RunScan(int k, int query) throws IOException {
+        RunScan(k, query, 1);
+    }
+
+    /**
+     * Scan with a FracMinHash sketch: only k-mers whose hash is in the bottom
+     * 1/{@code scaled} of the space are indexed and searched. The query's index
+     * shrinks by that factor and the walk does a hash lookup only for the kept
+     * fraction of positions, so a large query no longer needs its whole k-mer
+     * set in memory. The containment and E-value are computed in sketch space,
+     * so they estimate the same quantities the exact scan reports. {@code scaled
+     * = 1} indexes every k-mer - the exact scan, byte for byte as before.
+     */
+    public void RunScan(int k, int query, int scaled) throws IOException {
         final int nseq = seq.length;
         final String q = seq[query];
+        final long maxHash = maxHashForScale(scaled);
+        final boolean sketch = (maxHash != -1L);
 
-        final long[] qk = canonical(q, k);
+        final long[] qk = canonical(q, k, maxHash);
         final HashMap<Long, Integer> qi = new HashMap<>(2 * qk.length);
         for (int i = 0; i < qk.length; i++) {
             qi.put(qk[i], i);
@@ -616,9 +650,13 @@ public final class SequencesSimilarity {
             final int wp = win - k + 1;                 // k-mer positions under the window
             final int nw = len - win + 1;               // windows walked
 
-            // what chance alone puts under a window, and the count a window must reach
-            final double x = Math.pow(4, -k);
-            final double lambda = Math.max(1e-12, nq * -Math.expm1(wp * Math.log1p(-x)));
+            // what chance alone puts under a window, and the count a window must reach.
+            // With a sketch only ~wp/scaled positions are tested and each distinct
+            // sketched k-mer is one of ~4^k/scaled, so both terms carry the factor;
+            // at scaled == 1 this is the exact expression.
+            final double x = Math.pow(4, -k) * scaled;
+            final double wpEff = wp / (double) scaled;
+            final double lambda = Math.max(1e-12, nq * -Math.expm1(wpEff * Math.log1p(-x)));
             final int floor = Math.max(5, (int) Math.ceil(10 * lambda));
 
             final int gap = Math.max(100, win / 10);    // k-mers farther apart than this are not one thing
@@ -656,8 +694,18 @@ public final class SequencesSimilarity {
                     continue;
                 }
                 final int p = i - k + 1;                // the k-mer starting here
-                final Integer of = (valid == k) ? qi.get(Math.min(fwd, rev)) : null;
-                final int idx = (of == null) ? -1 : of;
+                int idx = -1;
+                if (valid == k) {
+                    final long can = Math.min(fwd, rev);
+                    // a sketched k-mer of the subject can only match the query sketch
+                    // if it passes the same hash filter; skip the lookup otherwise
+                    if (!sketch || Long.compareUnsigned(mix64(can), maxHash) <= 0) {
+                        final Integer of = qi.get(can);
+                        if (of != null) {
+                            idx = of;
+                        }
+                    }
+                }
 
                 final int slot = p % wp;
                 if (p >= wp) {                          // this one leaves the window
@@ -733,8 +781,12 @@ public final class SequencesSimilarity {
 
         try (BufferedWriter w = newWriter(reportfile)) {
             StringBuilder sr = new StringBuilder(1 << 17);
-            sr.append("scan, k=").append(k).append(", query=").append(name(query))
-              .append(", window=").append(window).append(" bp, distinct k-mers of the query=").append(nq).append("\n\n");
+            sr.append("scan, k=").append(k);
+            if (scaled > 1) {
+                sr.append(", FracMinHash scaled=").append(scaled).append(" (estimated)");
+            }
+            sr.append(", query=").append(name(query))
+              .append(", window=").append(window).append(scaled > 1 ? " bp, sketch k-mers of the query=" : " bp, distinct k-mers of the query=").append(nq).append("\n\n");
 
             sr.append("best window of each sequence\n");
             sr.append("ID\tlength\twindows\tbest at\tcontainment %\tidentity %\tkmers found\tby chance\tE\n");
@@ -862,18 +914,53 @@ public final class SequencesSimilarity {
     }
 
     /**
+     * FracMinHash: the largest hash a k-mer may have and still be kept, for a
+     * downsampling factor of {@code scaled}. About one k-mer in {@code scaled}
+     * passes, so a genome's k-mer set shrinks by that factor while the
+     * containment estimated from the kept fraction stays unbiased (Irber et al.,
+     * sourmash; Hera, Pierce-Ward & Koslicki, Genome Research, 2023).
+     *
+     * <p>{@code scaled <= 1} returns -1L (every hash passes) - the exact set,
+     * bit for bit what the tool produced before sketching existed.
+     */
+    static long maxHashForScale(int scaled) {
+        return (scaled <= 1) ? -1L : Long.divideUnsigned(-1L, scaled);
+    }
+
+    /** SplitMix64 finalizer: spreads a packed k-mer code uniformly over 64 bits. */
+    private static long mix64(long z) {
+        z = (z ^ (z >>> 30)) * 0xbf58476d1ce4e5b9L;
+        z = (z ^ (z >>> 27)) * 0x94d049bb133111ebL;
+        return z ^ (z >>> 31);
+    }
+
+    /**
      * The distinct canonical k-mers of a sequence - min(k-mer, its reverse
      * complement) - sorted, so that two of these sets can be intersected by a
      * single walk. A window carrying an ambiguity symbol holds no k-mer.
      */
     private static long[] canonical(String s, int k) {
+        return canonical(s, k, -1L);
+    }
+
+    /**
+     * As above, but keeps only the k-mers whose hash is at most {@code maxHash}
+     * (a FracMinHash sketch), so the set of a 2 Gb genome fits in memory. With
+     * {@code maxHash == -1L} nothing is filtered and the result is the exact,
+     * byte-for-byte set of {@link #canonical(String,int)}.
+     */
+    private static long[] canonical(String s, int k, long maxHash) {
         final int n = s.length();
         if (n < k || k < 1 || k > 31) {
             return new long[0];
         }
+        final boolean sketch = (maxHash != -1L);
         final long mask = (k == 32) ? -1L : ((1L << (2 * k)) - 1);
         final int top = 2 * (k - 1);
-        final long[] buf = new long[n - k + 1];
+        // The exact set needs one slot per position; a sketch keeps only ~1/scaled
+        // of them, so it starts small and grows - never allocating the whole-length
+        // buffer, which for a 2 Gb genome would be the very 16 GB the sketch avoids.
+        long[] buf = sketch ? new long[1024] : new long[n - k + 1];
         int m = 0;
         long fwd = 0, rev = 0;
         int valid = 0;
@@ -892,7 +979,15 @@ public final class SequencesSimilarity {
                 valid++;
             }
             if (valid == k) {
-                buf[m++] = Math.min(fwd, rev);
+                final long can = Math.min(fwd, rev);
+                if (!sketch) {
+                    buf[m++] = can;
+                } else if (Long.compareUnsigned(mix64(can), maxHash) <= 0) {
+                    if (m == buf.length) {
+                        buf = Arrays.copyOf(buf, buf.length * 2);
+                    }
+                    buf[m++] = can;
+                }
             }
         }
         long[] r = Arrays.copyOf(buf, m);
