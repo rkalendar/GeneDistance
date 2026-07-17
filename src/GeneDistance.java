@@ -21,7 +21,8 @@ public class GeneDistance {
         String infile = null;
         int kmer = 4;
         int KmerCounter = 0;
-        int statistic = 0;   // 0 = the k-mer spacing measure, otherwise COSINE / D2STAR
+        int statistic = 0;   // 0 = the k-mer spacing measure, otherwise COSINE / D2STAR / VECTOR
+        boolean spacing = false;  // -spacing asks for the k-mer spacing measure (the former default)
         int contain = 0;     // 1 for a containment run
         int scan = 0;        // the sequence to look for, 1-based, in a scan
         int ksize = AUTO_K;  // the k of the exact k-mers those two modes use
@@ -64,6 +65,8 @@ public class GeneDistance {
                 statistic = SequencesSimilarity.D2STAR;
             } else if (opt.equals("vector")) {
                 statistic = SequencesSimilarity.VECTOR;
+            } else if (opt.equals("spacing") || opt.equals("space")) {
+                spacing = true;
             } else if (opt.equals("contain")) {
                 contain = 1;
             } else if (opt.startsWith("contain=")) {
@@ -90,6 +93,12 @@ public class GeneDistance {
             fail("No target file or folder given.");
         }
 
+        // -vector is the default measure: with no measure and no other mode named,
+        // run it. -spacing asks for the former default (the k-mer spacing measure).
+        if (statistic == 0 && !spacing && KmerCounter == 0 && contain == 0 && scan == 0) {
+            statistic = SequencesSimilarity.VECTOR;
+        }
+
         File target = new File(infile);
         if (!target.exists()) {
             fail("No such file or folder: " + infile);
@@ -114,8 +123,8 @@ public class GeneDistance {
                 : switch (statistic) {
                     case SequencesSimilarity.COSINE -> "cosine of the k-mer frequencies";
                     case SequencesSimilarity.D2STAR -> "d2* (k-mer frequencies, centred on the base composition)";
-                    case SequencesSimilarity.VECTOR -> "vector (d2*, scale-matched windows, both strands)";
-                    default -> "k-mer spacing ratios (the default measure)";
+                    case SequencesSimilarity.VECTOR -> "vector (d2*, scale-matched windows, both strands) [default]";
+                    default -> "k-mer spacing ratios";
                 }));
 
         String baseName = "";
@@ -268,6 +277,25 @@ public class GeneDistance {
                 return OK;
             }
 
+            // the k-mer spacing measure (-spacing): sequential, so it streams the
+            // records into their small count vectors without holding the sequences.
+            if (KmerCounter == 0) {
+                long[] lens = StreamingFasta.recordLengths(infiles);
+                int nseq = lens.length;
+                if (nseq == 0) {
+                    System.out.println("No sequences found to process.");
+                    return USAGE_ERROR;
+                }
+                System.out.println("Sequences: " + nseq + ", k-mers: " + s1.getKmerCount());
+                s1.SetPaths(folder, "_k" + s1.getModel() + tag);
+                s1.RunStream(infiles);
+                System.out.println("Report: " + s1.getReportFile());
+                System.out.println("MEGA:   " + s1.getMegaFile());
+                long t = (System.nanoTime() - startTime) / 1000000;
+                System.out.println("Time taken: " + (t / 1000) + "." + String.format("%03d", t % 1000) + " seconds");
+                return OK;
+            }
+
             s1.SetFolder(baseName, infiles, folder);
 
             int nseq = s1.getSequenceCount();
@@ -278,14 +306,8 @@ public class GeneDistance {
 
             System.out.println("Sequences: " + nseq + ", k-mers: " + s1.getKmerCount());
 
-            if (KmerCounter > 0) {
-                s1.RunKmerCounter(KmerCounter);
-                System.out.println("Report: " + s1.getReportFile());
-            } else {   // the default k-mer spacing measure; cosine/d2star/vector stream above
-                s1.Run();
-                System.out.println("Report: " + s1.getReportFile());
-                System.out.println("MEGA:   " + s1.getMegaFile());
-            }
+            s1.RunKmerCounter(KmerCounter);
+            System.out.println("Report: " + s1.getReportFile());
             long ms = (System.nanoTime() - startTime) / 1000000;
             System.out.println("Time taken: " + (ms / 1000) + "." + String.format("%03d", ms % 1000) + " seconds");
             return OK;
@@ -415,10 +437,12 @@ public class GeneDistance {
         System.out.println("               arrives with an almost empty vector and its homology goes unseen;");
         System.out.println("  -cosine      the same, but on the raw frequencies, without centring. Simpler, and");
         System.out.println("               with a high floor: unrelated sequences still score around 70%;");
-        System.out.println("  -vector      d2* with scale-matched windows and both strands: for fragments of");
-        System.out.println("               very different length, a short one is compared to the best window of");
-        System.out.println("               a longer one, on either strand, and scores no better than chance are");
-        System.out.println("               dropped (the chance level is measured from the input per length scale);");
+        System.out.println("  -vector      the DEFAULT measure (used when no other is named): d2* with");
+        System.out.println("               scale-matched windows and both strands, for fragments of very different");
+        System.out.println("               length - a short one is compared to the best window of a longer one, on");
+        System.out.println("               either strand, and scores no better than chance are dropped (the chance");
+        System.out.println("               level is measured from the input per length scale);");
+        System.out.println("  -spacing     the former default: how the k-mers are spaced inside each sequence;");
         System.out.println("  -kmerstat    report the k-mer distances of each sequence, instead of comparing them;");
         System.out.println("  -kmer2stat   report the k-mer distances averaged over all the sequences;");
         System.out.println("  -h, --help   print this help and exit;");

@@ -69,12 +69,16 @@ The full list of the options is printed by:
 
 ### Options:
 
+The **default measure is ```-vector```** — run with no measure flag and it is used. The former
+default, the k-mer spacing measure, is now ```-spacing```.
+
 | Option | Meaning |
 | --- | --- |
 | ```-kmer=N``` | set of k-mers used in the analysis, ```N``` = 4/5/6/8/10 (symmetric) or 41/61/81/101 (non-symmetric), default ```-kmer=4``` |
+| ```-vector``` | **the default**: *d2\** with **scale-matched windows and both strands** — a short fragment is compared to the best window of a longer one, on either strand, and scores no better than chance (measured from the input per length scale) are dropped. For homology between fragments of very different length |
+| ```-spacing``` | the former default: how the k-mers are *spaced* inside each sequence |
 | ```-d2star``` | compare the k-mer **frequencies** instead of their spacing, each count centred on the base composition of its own sequence (the *d2\** measure) |
 | ```-cosine``` | the same, on the raw frequencies, without centring |
-| ```-vector``` | *d2\** with **scale-matched windows and both strands**: a short fragment is compared to the best window of a longer one, on either strand, and scores no better than chance (measured from the input per length scale) are dropped. For homology between fragments of very different length |
 | ```-contain``` | **containment**: how much of each sequence occurs in each other one, on the whole k-mer space. Finds a short element inside a long sequence |
 | ```-scan```, ```-scan=N``` | **where** each sequence holds the query: a window the size of the query is walked along them. The query is the first sequence of the input, or the N-th |
 | ```-ksize=K``` | the k of the exact k-mers ```-contain``` and ```-scan``` use (6-31). Chosen for the length of the sequences unless given |
@@ -196,15 +200,15 @@ What that costs in memory depends on the mode:
 | ```-d2star``` / ```-cosine``` | one small vector per record, streamed | **constant** — ran 2×50 Mb in a 256 MB heap |
 | ```-contain -scaled=N``` | only the sketches | **~16 MB per genome** — 512 MB heap is plenty |
 | ```-scan``` | the query index and one subject at a time | ~ the largest record |
-| ```-vector``` | a segmented ```SeqStore``` (it needs random access to windows) | ~ the data, but a record may exceed 2.1 GB |
-| default (spacing) | every sequence | ~ the data (tens of GB) |
+| ```-vector``` (default) | a segmented ```SeqStore``` (it needs random access to windows) | ~ the data, but a record may exceed 2.1 GB |
+| ```-spacing``` | one small vector per record, streamed | **constant** |
 
-```-d2star```/```-cosine``` only pass over each record once, so they stream it into a small vector
-and never hold the sequences. ```-vector``` compares a short sequence to arbitrary windows of a
-longer one and draws random windows to calibrate, so it needs random access; it streams the input
-into a **segmented ```SeqStore```** (1 GB byte[] segments addressed by a global ```long``` offset),
-which holds the data once — no second copy for the reverse strand — and lets a single chromosome
-exceed the 2.1 GB a String can hold.
+```-d2star```/```-cosine```/```-spacing``` only pass over each record once, so they stream it into a
+small vector and never hold the sequences. ```-vector``` (the default) compares a short sequence to
+arbitrary windows of a longer one and draws random windows to calibrate, so it needs random access; it
+streams the input into a **segmented ```SeqStore```** (1 GB byte[] segments addressed by a global
+```long``` offset), which holds the data once — no second copy for the reverse strand — and lets a
+single chromosome exceed the 2.1 GB a String can hold. Every mode now reads the input as a stream.
 
 Demonstrated on a 2.09 GiB, 3 × 740 Mb file: ```Files.readAllBytes``` cannot allocate an array that
 large and the old reader fails with an out-of-memory error even at ```-Xmx8g```; the streaming

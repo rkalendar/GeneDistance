@@ -182,19 +182,45 @@ public final class SequencesSimilarity {
      */
     public void Run() throws IOException {
         final int nseq = seq.length;
-        final int nkmers = pt.size();
-
         final int[] slen = new int[nseq];
         for (int j = 0; j < nseq; j++) {
             slen[j] = seq[j].length();
         }
+        runFrom(sname, slen, countKmers());
+    }
 
-        final int[][] m2 = countKmers();
+    /**
+     * As {@link #Run()}, but the counts and lengths are built by streaming the
+     * files one record at a time, so the sequences are never all in memory - only
+     * the small per-record count vectors. This is sequential like -d2star, so it
+     * needs no random access and streams directly (no SeqStore). Byte for byte the
+     * same output on the same input.
+     */
+    public void RunStream(String[] files) throws IOException {
+        final List<String> names = new ArrayList<>();
+        final List<Integer> lens = new ArrayList<>();
+        final List<int[]> counts = new ArrayList<>();
+        StreamingFasta.forEachRecord(files, (name, s) -> {
+            names.add(name);
+            lens.add(s.length());
+            counts.add(countKmersOne(s));
+        });
+        final int n = names.size();
+        final int[] slen = new int[n];
+        for (int i = 0; i < n; i++) {
+            slen[i] = lens.get(i);
+        }
+        runFrom(names.toArray(new String[0]), slen, counts.toArray(new int[0][]));
+    }
+
+    private void runFrom(String[] names, int[] slen, int[][] m2) throws IOException {
+        final int nseq = names.length;
+        final int nkmers = pt.size();
 
         // the names as they appear in the report (the .meg keeps the original ones)
         final String[] xname = new String[nseq];
         for (int j = 0; j < nseq; j++) {
-            xname[j] = sname[j].replace(' ', '_').replace(',', '_');
+            xname[j] = names[j].replace(' ', '_').replace(',', '_');
         }
 
         // lower triangles: similarity (%) for the report, distance for MEGA
@@ -268,16 +294,16 @@ public final class SequencesSimilarity {
             w.write(sr.toString());
         }
 
-        writeMega(distance, nseq);
+        writeMega(names, distance, nseq);
     }
 
-    private void writeMega(double[][] distance, int nseq) throws IOException {
+    private void writeMega(String[] names, double[][] distance, int nseq) throws IOException {
         try (BufferedWriter w = newWriter(megafile)) {
             StringBuilder mg = new StringBuilder(1 << 17);
             mg.append("#mega\n");
             mg.append("!Format DataType=Distance DataFormat=LowerLeft NTaxa=").append(nseq).append(";\n\n");
             for (int j = 0; j < nseq; j++) {
-                String s = sname[j];
+                String s = names[j];
                 if (s.length() > 48) {
                     s = s.substring(0, 48);
                 }
