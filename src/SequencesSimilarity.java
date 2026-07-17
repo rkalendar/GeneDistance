@@ -87,6 +87,10 @@ public final class SequencesSimilarity {
         return pt.size();
     }
 
+    public int getModel() {
+        return mod;
+    }
+
     public String getReportFile() {
         return reportfile;
     }
@@ -1156,8 +1160,39 @@ public final class SequencesSimilarity {
      */
     public void RunFrequency(int statistic) throws IOException {
         final int nseq = seq.length;
-        final int nkmers = pt.size();
         final int[][] m2 = countKmers();
+        final double[][] e = (statistic == D2STAR) ? new double[nseq][] : null;
+        if (e != null) {
+            IntStream.range(0, nseq).parallel().forEach(j -> e[j] = expected(seq[j]));
+        }
+        writeFrequency(sname, m2, e, statistic);
+    }
+
+    /**
+     * As {@link #RunFrequency(int)}, but the count and expected vectors are built
+     * by streaming the files one record at a time, so the sequences are never all
+     * in memory - only the small per-record vectors (palette-sized). Byte for byte
+     * the same output on the same input.
+     */
+    public void RunFrequencyStream(String[] files, int statistic) throws IOException {
+        final boolean d2 = (statistic == D2STAR);
+        final List<String> names = new ArrayList<>();
+        final List<int[]> counts = new ArrayList<>();
+        final List<double[]> exps = new ArrayList<>();
+        StreamingFasta.forEachRecord(files, (name, s) -> {
+            names.add(name);
+            counts.add(countKmersOne(s));
+            if (d2) {
+                exps.add(expected(s));
+            }
+        });
+        writeFrequency(names.toArray(new String[0]), counts.toArray(new int[0][]),
+                d2 ? exps.toArray(new double[0][]) : null, statistic);
+    }
+
+    private void writeFrequency(String[] names, int[][] m2, double[][] eArr, int statistic) throws IOException {
+        final int nseq = names.length;
+        final int nkmers = pt.size();
 
         // one unit vector per sequence: the score is then their dot product
         final double[][] v = new double[nseq][];
@@ -1165,7 +1200,7 @@ public final class SequencesSimilarity {
             final double[] x = new double[nkmers];
             final int[] row = m2[j];
             if (statistic == D2STAR) {
-                final double[] e = expected(seq[j]);
+                final double[] e = eArr[j];
                 for (int i = 0; i < nkmers; i++) {
                     x[i] = (e[i] > 0) ? (row[i] - e[i]) / Math.sqrt(e[i]) : 0;
                 }
@@ -1205,7 +1240,7 @@ public final class SequencesSimilarity {
 
         final String[] xname = new String[nseq];
         for (int j = 0; j < nseq; j++) {
-            xname[j] = sname[j].replace(' ', '_').replace(',', '_');
+            xname[j] = names[j].replace(' ', '_').replace(',', '_');
         }
 
         try (BufferedWriter w = newWriter(reportfile)) {
@@ -1253,7 +1288,7 @@ public final class SequencesSimilarity {
             mg.append("#mega\n");
             mg.append("!Format DataType=Distance DataFormat=LowerLeft NTaxa=").append(nseq).append(";\n\n");
             for (int j = 0; j < nseq; j++) {
-                String s = sname[j];
+                String s = names[j];
                 if (s.length() > 48) {
                     s = s.substring(0, 48);
                 }
@@ -1312,24 +1347,27 @@ public final class SequencesSimilarity {
      * The report holds the similarity in percent; the MEGA file holds the angular
      * distance, and a pair judged no better than chance is set to 0 / distance 1.
      */
-    public void RunVector() throws IOException {
-        final int nseq = seq.length;
-        if (codeIndex == null) {   // only reached by a non-acgt palette, which -vector does not use
-            RunFrequency(D2STAR);
-            return;
-        }
+    /**
+     * -vector reading from a {@link SeqStore}, so the input is streamed into a
+     * segmented store rather than an array of Strings: the corpus (and a single
+     * record) may exceed 2 GB, and the reverse-complement of each record is built
+     * and dropped instead of held for every sequence at once. Byte for byte the
+     * result of the array-backed version on the same input; the windows the store
+     * slices are the same substrings the old code took from the Strings.
+     */
+    public void RunVector(SeqStore st) throws IOException {
+        final int nseq = st.count();
 
-        final double[] floor = calibrateVectorFloors();
+        final double[] floor = calibrateVectorFloors(st);
 
         // whole-sequence d2* unit vectors, forward and reverse-complement, reused as
         // the "short side" of every pair and for the comparable-length case
         final double[][] wF = new double[nseq][];
         final double[][] wR = new double[nseq][];
-        final String[] rc = new String[nseq];
         IntStream.range(0, nseq).parallel().forEach(j -> {
-            rc[j] = revcomp(seq[j]);
-            wF[j] = d2sUnit(seq[j], 0, seq[j].length());
-            wR[j] = d2sUnit(rc[j], 0, rc[j].length());
+            final String r = st.record(j);
+            wF[j] = d2sUnit(r, 0, r.length());
+            wR[j] = d2sUnit(revcomp(r), 0, r.length());   // the reverse complement is dropped after
         });
 
         final double[][] score = new double[nseq][];   // lower triangle
@@ -1338,13 +1376,13 @@ public final class SequencesSimilarity {
         }
         IntStream.range(1, nseq).parallel().forEach(i -> {
             for (int j = 0; j < i; j++) {
-                score[i][j] = vectorPair(i, j, wF, wR, floor);
+                score[i][j] = vectorPair(st, i, j, wF, wR, floor);
             }
         });
 
         final String[] xname = new String[nseq];
         for (int j = 0; j < nseq; j++) {
-            xname[j] = sname[j].replace(' ', '_').replace(',', '_');
+            xname[j] = st.name(j).replace(' ', '_').replace(',', '_');
         }
 
         try (BufferedWriter w = newWriter(reportfile)) {
@@ -1373,7 +1411,7 @@ public final class SequencesSimilarity {
             mg.append("#mega\n");
             mg.append("!Format DataType=Distance DataFormat=LowerLeft NTaxa=").append(nseq).append(";\n\n");
             for (int j = 0; j < nseq; j++) {
-                String s = sname[j];
+                String s = st.name(j);
                 if (s.length() > 48) {
                     s = s.substring(0, 48);
                 }
@@ -1399,22 +1437,21 @@ public final class SequencesSimilarity {
      * result at or below the calibrated chance level of the shorter's length scale
      * is returned as 0.
      */
-    private double vectorPair(int i, int j, double[][] wF, double[][] wR, double[] floor) {
-        final int shortIdx = seq[i].length() <= seq[j].length() ? i : j;
+    private double vectorPair(SeqStore st, int i, int j, double[][] wF, double[][] wR, double[] floor) {
+        final int shortIdx = st.length(i) <= st.length(j) ? i : j;
         final int longIdx = shortIdx == i ? j : i;
-        final int shortLen = seq[shortIdx].length();
-        final int longLen = seq[longIdx].length();
+        final int shortLen = (int) st.length(shortIdx);
+        final int longLen = (int) st.length(longIdx);
         final int cls = vClass(shortLen);
         final double f = floor[cls];   // -1 when chance was not measurable at this scale
 
         double best;
         if (longLen >= V_WINDOW_MIN_RATIO * shortLen) {
             final double[] sF = wF[shortIdx], sR = wR[shortIdx];
-            final String L = seq[longIdx];
             final int wlen = shortLen, step = Math.max(1, wlen / 2);
             best = -1;
             for (int off = 0; off + wlen <= longLen; off += step) {
-                final double[] win = d2sUnit(L, off, off + wlen);
+                final double[] win = d2sUnit(st.window(longIdx, off, wlen), 0, wlen);
                 final double a = dot(sF, win), b = dot(sR, win);
                 final double s = a > b ? a : b;
                 if (s > best) {
@@ -1540,12 +1577,12 @@ public final class SequencesSimilarity {
      * is left without a cutoff rather than made unusable, so a small input still
      * gets its raw, well-separated scores.
      */
-    private double[] calibrateVectorFloors() {
+    private double[] calibrateVectorFloors(SeqStore st) {
         final double[] floors = new double[V_CLASS_COUNT];
         Arrays.fill(floors, -1.0);
         final boolean[] need = new boolean[V_CLASS_COUNT];
-        for (String s : seq) {
-            need[vClass(s.length())] = true;
+        for (int j = 0; j < st.count(); j++) {
+            need[vClass((int) st.length(j))] = true;
         }
         // sequences long enough to draw a window of each class from
         IntStream.range(0, V_CLASS_COUNT).parallel().forEach(c -> {
@@ -1556,7 +1593,7 @@ public final class SequencesSimilarity {
             if (wlen < kmer || wlen > V_NULL_MAX_LEN) {
                 return;   // above the cap chance is ~0; leave the class uncapped (raw scores are already low)
             }
-            floors[c] = vNullFloor(wlen, V_NULL_SEED + c);
+            floors[c] = vNullFloor(st, wlen, V_NULL_SEED + c);
         });
         return floors;
     }
@@ -1567,8 +1604,8 @@ public final class SequencesSimilarity {
      * not homologous), and take the highest d2* any such pair reaches. Returns -1
      * when too few windows or too few screened pairs can be drawn to measure it.
      */
-    private double vNullFloor(int wlen, long seed) {
-        final int[] eligible = eligibleFor(wlen);
+    private double vNullFloor(SeqStore st, int wlen, long seed) {
+        final int[] eligible = eligibleFor(st, wlen);
         if (eligible.length == 0) {
             return -1;
         }
@@ -1578,14 +1615,16 @@ public final class SequencesSimilarity {
         int built = 0;
         final int maxDraws = V_NULL_WINDOWS * V_NULL_DRAW_LIMIT;
         for (int draw = 0; draw < maxDraws && built < V_NULL_WINDOWS; draw++) {
-            final String s = seq[eligible[rnd.nextInt(eligible.length)]];
-            final int off = (s.length() == wlen) ? 0 : rnd.nextInt(s.length() - wlen + 1);
-            final double[] v = d2sUnit(s, off, off + wlen);
+            final int rec = eligible[rnd.nextInt(eligible.length)];
+            final int slen = (int) st.length(rec);
+            final int off = (slen == wlen) ? 0 : rnd.nextInt(slen - wlen + 1);
+            final String win = st.window(rec, off, wlen);   // == the record's substring(off, off+wlen)
+            final double[] v = d2sUnit(win, 0, wlen);
             if (nnz(v) < V_MIN_NNZ) {
                 continue;
             }
             vec[built] = v;
-            key[built] = canonical(s.substring(off, off + wlen), V_NULL_SCREEN_K);
+            key[built] = canonical(win, V_NULL_SCREEN_K);
             built++;
         }
         if (built < V_MIN_NULL_WINDOWS) {
@@ -1608,17 +1647,17 @@ public final class SequencesSimilarity {
         return (pairs < V_MIN_NULL_PAIRS) ? -1 : best;
     }
 
-    private int[] eligibleFor(int wlen) {
+    private int[] eligibleFor(SeqStore st, int wlen) {
         int n = 0;
-        for (String s : seq) {
-            if (s.length() >= wlen) {
+        for (int j = 0; j < st.count(); j++) {
+            if (st.length(j) >= wlen) {
                 n++;
             }
         }
         final int[] e = new int[n];
         int p = 0;
-        for (int j = 0; j < seq.length; j++) {
-            if (seq[j].length() >= wlen) {
+        for (int j = 0; j < st.count(); j++) {
+            if (st.length(j) >= wlen) {
                 e[p++] = j;
             }
         }
@@ -1733,6 +1772,44 @@ public final class SequencesSimilarity {
      * window turn the lookup into a single array read, in place of a
      * substring() and a hash lookup at every position.
      */
+    /** The palette k-mer counts of one sequence - one row of {@link #countKmers()}. */
+    private int[] countKmersOne(String s) {
+        final int nkmers = pt.size();
+        final int[] row = new int[nkmers];
+        final int[] tbl = codeIndex;
+        if (tbl == null) {
+            for (int i = 0, e = s.length() - kmer + 1; i < e; i++) {
+                final Integer x = pt.get(s.substring(i, i + kmer));
+                if (x != null) {
+                    row[x]++;
+                }
+            }
+            return row;
+        }
+        final int mask = (1 << (2 * kmer)) - 1;
+        final int k = kmer;
+        int code = 0, valid = 0;
+        for (int i = 0, e = s.length(); i < e; i++) {
+            final char c = s.charAt(i);
+            final int b = (c < 128) ? BASE[c] : -1;
+            if (b < 0) {
+                valid = 0;
+                continue;
+            }
+            code = ((code << 2) | b) & mask;
+            if (valid < k) {
+                valid++;
+            }
+            if (valid == k) {
+                final int x = tbl[code];
+                if (x >= 0) {
+                    row[x]++;
+                }
+            }
+        }
+        return row;
+    }
+
     private int[][] countKmers() {
         final int nseq = seq.length;
         final int nkmers = pt.size();

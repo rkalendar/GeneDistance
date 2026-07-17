@@ -229,6 +229,45 @@ public class GeneDistance {
                 return OK;
             }
 
+            // -d2star and -cosine are purely sequential: they stream each record into
+            // a small vector and never hold the sequences, so their memory is bounded.
+            if (statistic == SequencesSimilarity.COSINE || statistic == SequencesSimilarity.D2STAR) {
+                long[] lens = StreamingFasta.recordLengths(infiles);
+                int nseq = lens.length;
+                if (nseq == 0) {
+                    System.out.println("No sequences found to process.");
+                    return USAGE_ERROR;
+                }
+                System.out.println("Sequences: " + nseq + ", k-mers: " + s1.getKmerCount());
+                s1.SetPaths(folder, "_k" + s1.getModel() + tag);
+                s1.RunFrequencyStream(infiles, statistic);
+                System.out.println("Report: " + s1.getReportFile());
+                System.out.println("MEGA:   " + s1.getMegaFile());
+                long t = (System.nanoTime() - startTime) / 1000000;
+                System.out.println("Time taken: " + (t / 1000) + "." + String.format("%03d", t % 1000) + " seconds");
+                return OK;
+            }
+
+            // -vector needs random access (windows of the long sequence, random null
+            // draws), so it streams the input into a segmented store rather than an
+            // array of Strings: the corpus and a single record may exceed 2 GB.
+            if (statistic == SequencesSimilarity.VECTOR) {
+                SeqStore st = SeqStore.build(infiles);
+                int nseq = st.count();
+                if (nseq == 0) {
+                    System.out.println("No sequences found to process.");
+                    return USAGE_ERROR;
+                }
+                System.out.println("Sequences: " + nseq + ", k-mers: " + s1.getKmerCount());
+                s1.SetPaths(folder, "_k" + s1.getModel() + tag);
+                s1.RunVector(st);
+                System.out.println("Report: " + s1.getReportFile());
+                System.out.println("MEGA:   " + s1.getMegaFile());
+                long t = (System.nanoTime() - startTime) / 1000000;
+                System.out.println("Time taken: " + (t / 1000) + "." + String.format("%03d", t % 1000) + " seconds");
+                return OK;
+            }
+
             s1.SetFolder(baseName, infiles, folder);
 
             int nseq = s1.getSequenceCount();
@@ -242,15 +281,7 @@ public class GeneDistance {
             if (KmerCounter > 0) {
                 s1.RunKmerCounter(KmerCounter);
                 System.out.println("Report: " + s1.getReportFile());
-            } else if (statistic == SequencesSimilarity.VECTOR) {
-                s1.RunVector();
-                System.out.println("Report: " + s1.getReportFile());
-                System.out.println("MEGA:   " + s1.getMegaFile());
-            } else if (statistic > 0) {
-                s1.RunFrequency(statistic);
-                System.out.println("Report: " + s1.getReportFile());
-                System.out.println("MEGA:   " + s1.getMegaFile());
-            } else {
+            } else {   // the default k-mer spacing measure; cosine/d2star/vector stream above
                 s1.Run();
                 System.out.println("Report: " + s1.getReportFile());
                 System.out.println("MEGA:   " + s1.getMegaFile());

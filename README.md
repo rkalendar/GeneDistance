@@ -193,9 +193,18 @@ What that costs in memory depends on the mode:
 
 | mode | held in memory | a 2 Gb genome |
 | --- | --- | --- |
-| ```-d2star``` / ```-vector``` / default | every sequence (needs random access) | ~ the data (tens of GB) |
+| ```-d2star``` / ```-cosine``` | one small vector per record, streamed | **constant** — ran 2×50 Mb in a 256 MB heap |
 | ```-contain -scaled=N``` | only the sketches | **~16 MB per genome** — 512 MB heap is plenty |
 | ```-scan``` | the query index and one subject at a time | ~ the largest record |
+| ```-vector``` | a segmented ```SeqStore``` (it needs random access to windows) | ~ the data, but a record may exceed 2.1 GB |
+| default (spacing) | every sequence | ~ the data (tens of GB) |
+
+```-d2star```/```-cosine``` only pass over each record once, so they stream it into a small vector
+and never hold the sequences. ```-vector``` compares a short sequence to arbitrary windows of a
+longer one and draws random windows to calibrate, so it needs random access; it streams the input
+into a **segmented ```SeqStore```** (1 GB byte[] segments addressed by a global ```long``` offset),
+which holds the data once — no second copy for the reverse strand — and lets a single chromosome
+exceed the 2.1 GB a String can hold.
 
 Demonstrated on a 2.09 GiB, 3 × 740 Mb file: ```Files.readAllBytes``` cannot allocate an array that
 large and the old reader fails with an out-of-memory error even at ```-Xmx8g```; the streaming
