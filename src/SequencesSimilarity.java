@@ -1413,7 +1413,7 @@ public final class SequencesSimilarity {
 
         try (BufferedWriter w = newWriter(reportfile)) {
             StringBuilder sr = new StringBuilder(1 << 16);
-            sr.append("vector (d2*, scale-matched windows, both strands), k=").append(kmer).append("\n");
+            sr.append("vector: scale-matched windows, both strands, chance level calibrated from the input; per-window kernel = d2*, k=").append(kmer).append("\n");
             sr.append("a pair scoring no better than the chance level of its length scale is set to 0\n\n");
             sr.append("similarity %");
             for (int j = 0; j < nseq; j++) {
