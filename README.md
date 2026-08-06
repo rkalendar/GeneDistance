@@ -132,8 +132,8 @@ takes them back in as input — and all their sequences are pooled into **one** 
 
 The two-digit forms are words of the same length, but a **separate list** — not the plain set
 counted a different way. The plain ```4```/```6```/```8```/```10``` sets hold only words that are
-their own reverse complement (```4``` adds the mirror ones); the two-digit sets drop that
-requirement. So ```41``` (242 of the 256 4-mers) and ```61``` (109) contain their plain
+their own reverse complement (```5```, being of odd length, holds instead the 64 words whose flanks
+are reverse-complementary around any centre); the two-digit sets drop that requirement. So ```41``` (242 of the 256 4-mers) and ```61``` (109) contain their plain
 counterparts, while ```81``` (180) and ```101``` (900) are built of words that read the same
 backwards and share no word at all with ```8``` (252) and ```10``` (900). Nothing is ever folded
 together with its reverse complement here — a word outside the set in force is simply not counted;
