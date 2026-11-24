@@ -77,6 +77,55 @@ public final class SequencesSimilarity {
             keys[entry.getValue()] = entry.getKey();
         }
         codeIndex = buildCodeIndex();
+        buildSpacingFeatures();
+    }
+
+    /**
+     * The features of the spacing measure: every word of the set pooled with its
+     * reverse complement, so that the count of a feature is the same whichever
+     * strand was sequenced. A palindromic word is its own reverse complement, so
+     * the palindromic sets are left exactly as they are; in the other sets a word
+     * and its reverse complement, counted separately before, become one feature
+     * (the reverse complement is counted even when the set does not list it).
+     */
+    private void buildSpacingFeatures() {
+        if (codeIndex == null) {       // not a plain acgt set: nothing to pool
+            spIndex = null;
+            spKeys = keys;
+            return;
+        }
+        final int[] tbl = new int[1 << (2 * kmer)];
+        Arrays.fill(tbl, -1);
+        final List<String> names = new ArrayList<>();
+        final HashMap<String, Integer> seen = new HashMap<>();
+        for (String w : keys) {
+            final String rc = revcomp(w);
+            final String rep = (w.compareTo(rc) <= 0) ? w : rc;
+            if (seen.containsKey(rep)) {
+                continue;
+            }
+            final String other = rep.equals(w) ? rc : w;   // the reverse complement of rep
+            final int f = names.size();
+            seen.put(rep, f);
+            names.add(rep.equals(other) ? rep : rep + "/" + other);
+            tbl[codeOf(rep)] = f;
+            tbl[codeOf(other)] = f;
+        }
+        spIndex = tbl;
+        spKeys = names.toArray(new String[0]);
+    }
+
+    private static int codeOf(String w) {
+        int code = 0;
+        for (int i = 0; i < w.length(); i++) {
+            code = (code << 2) | BASE[w.charAt(i)];
+        }
+        return code;
+    }
+
+    /** The number of features the spacing measure compares (words pooled with their reverse complement). */
+    public int getSpacingCount() {
+        return spKeys.length;
     }
 
     public int getSequenceCount() {
@@ -183,10 +232,12 @@ public final class SequencesSimilarity {
     public void Run() throws IOException {
         final int nseq = seq.length;
         final int[] slen = new int[nseq];
-        for (int j = 0; j < nseq; j++) {
+        final int[][] m2 = new int[nseq][];
+        IntStream.range(0, nseq).parallel().forEach(j -> {
             slen[j] = seq[j].length();
-        }
-        runFrom(sname, slen, countKmers());
+            m2[j] = countSpacingOne(seq[j]);
+        });
+        runFrom(sname, slen, m2);
     }
 
     /**
@@ -203,7 +254,7 @@ public final class SequencesSimilarity {
         StreamingFasta.forEachRecord(files, (name, s) -> {
             names.add(name);
             lens.add(s.length());
-            counts.add(countKmersOne(s));
+            counts.add(countSpacingOne(s));
         });
         final int n = names.size();
         final int[] slen = new int[n];
@@ -215,7 +266,8 @@ public final class SequencesSimilarity {
 
     private void runFrom(String[] names, int[] slen, int[][] m2) throws IOException {
         final int nseq = names.length;
-        final int nkmers = pt.size();
+        final int nkmers = spKeys.length;
+        final String[] keys = spKeys;   // the pooled features, not the raw words of the set
 
         // the names as they appear in the report (the .meg keeps the original ones)
         final String[] xname = new String[nseq];
@@ -251,7 +303,9 @@ public final class SequencesSimilarity {
             }
             sr.append("\n");
 
-            // printing average distance (turns the counts into distances, in place)
+            // printing the average spacing L/q of every feature seen at least twice (0 otherwise).
+            // It is shown for the reader; the comparison below works on the counts themselves,
+            // since the sequence length cancels in every ratio of two spacings.
             sr.append("ID/kmer");
             for (int n1 = 0; n1 < nkmers; n1++) {
                 sr.append("\t").append(keys[n1]);
@@ -262,8 +316,7 @@ public final class SequencesSimilarity {
                 final int[] row = m2[j];
                 final int len = slen[j];
                 for (int i = 0; i < nkmers; i++) {
-                    row[i] = (row[i] > minkmer) ? (len / (1 + row[i])) : 0;
-                    sr.append("\t").append(row[i]);
+                    sr.append("\t").append((row[i] > minkmer) ? Math.round((double) len / row[i]) : 0);
                 }
                 sr.append("\n");
                 flush(w, sr);
@@ -324,121 +377,78 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * Compares the k-mer distance vectors of every pair of sequences.
+     * Compares the spacing signatures of every pair of sequences.
      *
-     * Only the k-mers present in both sequences take part in a comparison: the
-     * two innermost loops used to test that for each of the O(nkmers^2) index
-     * pairs. The shared support is now collected once per pair of sequences,
-     * so the inner loops walk two dense vectors, without a test and in
-     * cache order. The pairs are visited in the very same order as before,
-     * which is what keeps the double sums identical to the last bit.
+     * The spacing of feature i is x_i = L / q_i, and two sequences A and B are
+     * compared through the ratios of the spacings of every pair of features:
+     *
+     *     F_ij = min(r_ij(A), r_ij(B)) / max(r_ij(A), r_ij(B)),   r_ij = x_i / x_j = q_j / q_i
+     *     S    = mean of F_ij over the pairs i < j of features seen at least twice in both
+     *
+     * The length L cancels in r_ij, so the counts are all that is needed. With
+     * d_i = ln q_i(A) - ln q_i(B), the log fold-change of feature i,
+     *
+     *     F_ij = exp(-|d_i - d_j|)
+     *
+     * which depends only on the differences of d. Sorted in ascending order,
+     * |d_i - d_j| = d_j - d_i for i < j, so
+     *
+     *     sum_{i<j} F_ij = sum_j exp(-d_j) * (exp(d_1) + ... + exp(d_{j-1}))
+     *
+     * and the inner sums are prefix sums: S is obtained exactly in O(n log n)
+     * for n features, where the pairwise definition needs O(n^2). Every pair of
+     * features carries the same weight, whatever the order of the table.
+     *
+     * S = 1 exactly when the two count vectors are proportional (same signature,
+     * any length); the report holds 100 * S and the MEGA file the distance 1 - S.
+     * S measures composition, not homology: two unrelated sequences of the same
+     * composition tend to S = 1 as they grow longer.
      */
     private void pairwise(int[][] m2, int nseq, int nkmers, double[][] similarity, double[][] distance) {
-        final double[] tRatio = RATIO;
-        final double[] tWeight = WEIGHT;
+        // the natural log of every count once; NaN marks a feature seen fewer than twice
+        final double[][] lg = new double[nseq][nkmers];
+        IntStream.range(0, nseq).parallel().forEach(j -> {
+            final int[] row = m2[j];
+            final double[] l = lg[j];
+            for (int n = 0; n < nkmers; n++) {
+                l[n] = (row[n] > minkmer) ? Math.log(row[n]) : Double.NaN;
+            }
+        });
 
-        IntStream.range(0, nseq - 1).parallel().forEach(j -> {
-            final int[] rj = m2[j];
-            final int[] aj = new int[nkmers];
-            final int[] ai = new int[nkmers];
-            final double[] cj = new double[nkmers];   // 1/aj: divide by multiplying
-            final double[] ci = new double[nkmers];
-
-            for (int i = j + 1; i < nseq; i++) {
-                final int[] ri = m2[i];
-
-                // the shared support of the two vectors, packed
-                int ns = 0;
-                for (int n = 0; n < nkmers; n++) {
-                    final int x = rj[n];
-                    if (x > 0) {
-                        final int y = ri[n];
-                        if (y > 0) {
-                            aj[ns] = x;
-                            ai[ns] = y;
-                            cj[ns] = 1.0 / x;
-                            ci[ns] = 1.0 / y;
-                            ns++;
-                        }
+        IntStream.range(1, nseq).parallel().forEach(i -> {
+            final double[] li = lg[i];
+            final double[] d = new double[nkmers];
+            for (int j = 0; j < i; j++) {
+                final double[] lj = lg[j];
+                int n = 0;
+                for (int f = 0; f < nkmers; f++) {
+                    final double x = li[f] - lj[f];
+                    if (x == x) {              // defined in both sequences
+                        d[n++] = x;
                     }
                 }
-
-                int v = 0;
-                double dp = 0;   // similarity, for the report
-                double dt = 0;   // distance, for MEGA
-
-                for (int p = 0; p < ns; p++) {
-                    final int jp = aj[p];
-                    final int ip = ai[p];
-                    final double cjp = cj[p];
-                    final double cip = ci[p];
-                    int z = 0;
-                    double wp = 0;
-                    double wt = 0;
-
-                    for (int q = p + 1; q < ns; q++) {
-                        final int jq = aj[q];
-                        final int iq = ai[q];
-
-                        final int v0, v1;
-                        if (jp > jq) {
-                            v0 = div(100L * jq, jp, cjp);
-                            v1 = div(100L * iq, ip, cip);
-                        } else {
-                            v0 = div(100L * jp, jq, cj[q]);
-                            v1 = div(100L * ip, iq, ci[q]);
-                        }
-
-                        z++;
-                        // v0 is the smaller of the two values over the larger one, as a
-                        // percentage, so 0 <= v0 <= 100; v1 keeps that same orientation on
-                        // the other sequence and may go above 100. Both terms of the sum
-                        // depend on nothing but (v0,v1), so the common case is tabulated.
-                        if (v1 >= 0 && v1 <= 100) {
-                            final int c = v0 * 101 + v1;
-                            wp += tRatio[c];
-                            wt += tWeight[c];
-                        } else {
-                            final double t = (v0 > v1) ? (double) v1 / v0 : (double) v0 / v1;
-                            if (t <= 1) {
-                                wp += t;
-                                wt += 1 - similarity(t);
-                            }
-                        }
-                    }
-                    if (z > 0) {
-                        dp += wp / z;
-                        dt += wt / z;
-                        v++;
-                    }
-                }
-
-                if (v > minvec) {
-                    similarity[i][j] = (100 * dp) / v;
-                    distance[i][j] = Math.sqrt(dt / v);
-                } else {
+                if (n < MIN_SHARED) {          // under-determined pair: the largest in-scale distance
                     similarity[i][j] = 0;
-                    distance[i][j] = 1;   // under-determined pair: the largest in-scale distance
+                    distance[i][j] = 1;
+                    continue;
                 }
+                Arrays.sort(d, 0, n);
+                final double base = d[0];      // counts are ints, so d - base stays far below overflow
+                double prefix = 0, total = 0;
+                for (int t = 0; t < n; t++) {
+                    final double e = Math.exp(d[t] - base);
+                    total += prefix / e;
+                    prefix += e;
+                }
+                final double s = Math.min(1.0, 2.0 * total / ((double) n * (n - 1)));
+                similarity[i][j] = 100 * s;
+                distance[i][j] = 1 - s;
             }
         });
     }
 
-    /**
-     * floor(n/d) for n >= 0 and d > 0, narrowed to an int exactly as the
-     * (int)(100L * a / b) of the original did. c is 1/d: multiplying by it and
-     * correcting the result is exact, and much cheaper than an integer
-     * division in a loop that runs O(nseq^2 * nkmers^2) times.
-     */
-    private static int div(long n, int d, double c) {
-        long q = (long) (n * c);
-        if (q * d > n) {
-            q--;
-        } else if ((q + 1) * d <= n) {
-            q++;
-        }
-        return (int) q;
-    }
+    /** A pair is compared only on this many shared features or more. */
+    private static final int MIN_SHARED = 4;
 
     /**
      * The k a containment run should use, when the user names none: large
@@ -687,7 +697,7 @@ public final class SequencesSimilarity {
             emptyScan(k, name(query), window);
             return;
         }
-        final double[] lf = factorials(nq);
+        final int[] qComp = compositionClasses(qk, k);
 
         final List<String> lines = new ArrayList<>();
         final List<String> hits = new ArrayList<>();
@@ -696,7 +706,7 @@ public final class SequencesSimilarity {
 
         for (int j = 0; j < nseq; j++) {
             if (j != query) {
-                scanSubject(sname[j], seq[j], k, scaled, nq, qi, window, lf, maxHash, sketch,
+                scanSubject(sname[j], seq[j], k, scaled, nq, qi, window, qComp, maxHash, sketch,
                         lines, hits, profiles, profileOf);
             }
         }
@@ -735,7 +745,7 @@ public final class SequencesSimilarity {
             emptyScan(k, qx, window);
             return;
         }
-        final double[] lf = factorials(nq);
+        final int[] qComp = compositionClasses(qk, k);
 
         final List<String> lines = new ArrayList<>();
         final List<String> hits = new ArrayList<>();
@@ -746,7 +756,7 @@ public final class SequencesSimilarity {
         final int[] jx = {0};
         StreamingFasta.forEachRecord(files, (name, s) -> {
             if (jx[0] != query) {
-                scanSubject(name, s, k, scaled, nq, qi, window, lf, maxHash, sketch,
+                scanSubject(name, s, k, scaled, nq, qi, window, qComp, maxHash, sketch,
                         lines, hits, profiles, profileOf);
             }
             jx[0]++;
@@ -762,12 +772,78 @@ public final class SequencesSimilarity {
         return qi;
     }
 
-    private static double[] factorials(int nq) {
-        final double[] lf = new double[nq + 2];         // log10 of the factorials, for the E-value
-        for (int i = 2; i <= nq + 1; i++) {
-            lf[i] = lf[i - 1] + Math.log10(i);
+    /**
+     * The k-mers of the query, counted by base composition: entry a*(k+1)^2 + c*(k+1) + g
+     * is the number of them made of a adenines, c cytosines and g guanines (the rest
+     * thymines). How often chance puts a k-mer in a subject depends on the subject's
+     * base composition and on that of the k-mer only, so this histogram, built once,
+     * gives the chance level against any subject in a few thousand operations.
+     */
+    private static int[] compositionClasses(long[] qk, int k) {
+        final int m = k + 1;
+        final int[] h = new int[m * m * m];
+        for (long code : qk) {
+            int a = 0, c = 0, g = 0;
+            long x = code;
+            for (int i = 0; i < k; i++) {
+                final int b = (int) (x & 3);
+                if (b == 0) {
+                    a++;
+                } else if (b == 1) {
+                    c++;
+                } else if (b == 2) {
+                    g++;
+                }
+                x >>>= 2;
+            }
+            h[(a * m + c) * m + g]++;
         }
-        return lf;
+        return h;
+    }
+
+    /**
+     * The number of distinct k-mers of the query that chance alone puts under a
+     * window of {@code wp} k-mer positions of a subject whose base frequencies are
+     * {@code f}: the sum, over the k-mers of the query, of 1 - (1 - p)^wp, p being
+     * the probability that a position of the subject starts that k-mer or its
+     * reverse complement. Taking p = 4^-k for every k-mer, as was done before,
+     * is wrong by orders of magnitude for an AT-rich k-mer in AT-rich DNA, and made
+     * unrelated sequences look significant.
+     */
+    private static double chanceLevel(int[] qComp, int k, double[] f, int wp) {
+        final int m = k + 1;
+        final double la = Math.log(f[0]), lc = Math.log(f[1]), lgg = Math.log(f[2]), lt = Math.log(f[3]);
+        double lambda = 0;
+        for (int a = 0; a <= k; a++) {
+            for (int c = 0; a + c <= k; c++) {
+                for (int g = 0; a + c + g <= k; g++) {
+                    final int n = qComp[(a * m + c) * m + g];
+                    if (n == 0) {
+                        continue;
+                    }
+                    final int t = k - a - c - g;
+                    // the k-mer itself, and its reverse complement (a<->t, c<->g)
+                    final double pw = Math.exp(a * la + c * lc + g * lgg + t * lt)
+                            + Math.exp(t * la + g * lc + c * lgg + a * lt);
+                    lambda += n * -Math.expm1(wp * Math.log1p(-Math.min(pw, 0.5)));
+                }
+            }
+        }
+        return lambda;
+    }
+
+    /** Base frequencies of a sequence (a, c, g, t), with a pseudo-count so that none is zero. */
+    private static double[] baseFrequencies(String s) {
+        final long[] n = new long[4];
+        for (int i = 0, e = s.length(); i < e; i++) {
+            final char c = s.charAt(i);
+            final int b = (c < 128) ? BASE[c] : -1;
+            if (b >= 0) {
+                n[b]++;
+            }
+        }
+        final double tot = n[0] + n[1] + n[2] + n[3] + 4.0;
+        return new double[]{(n[0] + 1) / tot, (n[1] + 1) / tot, (n[2] + 1) / tot, (n[3] + 1) / tot};
     }
 
     private static long recordLength(String[] files, int index) throws IOException {
@@ -789,7 +865,7 @@ public final class SequencesSimilarity {
      * stream - the only inputs are the subject's name and bases.
      */
     private void scanSubject(String rawName, String s, int k, int scaled, int nq,
-            HashMap<Long, Integer> qi, int window, double[] lf, long maxHash, boolean sketch,
+            HashMap<Long, Integer> qi, int window, int[] qComp, long maxHash, boolean sketch,
             List<String> lines, List<String> hits, List<int[]> profiles, List<String> profileOf) {
         final int len = s.length();
         if (len < k) {
@@ -801,21 +877,31 @@ public final class SequencesSimilarity {
         final int nw = len - win + 1;               // windows walked
 
         // what chance alone puts under a window, and the count a window must reach.
-        // With a sketch only ~wp/scaled positions are tested and each distinct
-        // sketched k-mer is one of ~4^k/scaled, so both terms carry the factor;
-        // at scaled == 1 this is the exact expression.
-        final double x = Math.pow(4, -k) * scaled;
-        final double wpEff = wp / (double) scaled;
-        final double lambda = Math.max(1e-12, nq * -Math.expm1(wpEff * Math.log1p(-x)));
+        // The chance level is that of THIS subject: its base composition decides how
+        // often each k-mer of the query turns up in it. (With a sketch the query set
+        // is the sketched one, and every position of the window can still hold any of
+        // its k-mers, so the same expression stands.)
+        final double[] freq = baseFrequencies(s);
+        final double lambda = Math.max(1e-12, chanceLevel(qComp, k, freq, wp));
         final int floor = Math.max(5, (int) Math.ceil(10 * lambda));
+        // The k-mers that chance puts under a window are not independent: a chance match
+        // longer than k holds several consecutive k-mers of the query. Each k-mer met is
+        // followed by another with the probability that one more base agrees, sum of f^2,
+        // which the E-value takes into account (see evalue). The number of separate
+        // matches - a k-mer of the query met where the position before held none - is
+        // reported beside it: one long exact match and many short ones are told apart.
+        final double extend = freq[0] * freq[0] + freq[1] * freq[1] + freq[2] * freq[2] + freq[3] * freq[3];
 
         final int gap = Math.max(100, win / 10);    // k-mers farther apart than this are not one thing
         final int[] cnt = new int[nq];
         final int[] ring = new int[wp];
+        final boolean[] ringRun = new boolean[wp];  // a match starts on this position
         final int stride = Math.max(1, nw / 2000);
         final int[] profile = new int[(nw + stride - 1) / stride];
 
         int distinct = 0, best = 0, bestAt = 0;
+        int runs = 0, bestRuns = 0, peakRuns = 0;   // separate matches under the window; the most seen, overall and in the stretch
+        boolean prevHit = false;
         int start = -1, peak = 0, peakAt = 0;       // the stretch being followed
         final List<int[]> found = new ArrayList<>();
         int[] hit = new int[64];                    // where a k-mer of the query is met, in order
@@ -863,8 +949,17 @@ public final class SequencesSimilarity {
                 if (old >= 0 && --cnt[old] == 0) {
                     distinct--;
                 }
+                if (ringRun[slot]) {
+                    runs--;
+                }
             }
             ring[slot] = idx;
+            final boolean runStart = idx >= 0 && !prevHit;
+            ringRun[slot] = runStart;
+            if (runStart) {
+                runs++;
+            }
+            prevHit = idx >= 0;
             if (idx >= 0) {
                 if (cnt[idx]++ == 0) {
                     distinct++;
@@ -886,35 +981,42 @@ public final class SequencesSimilarity {
                 best = distinct;
                 bestAt = w;
             }
+            if (runs > bestRuns) {
+                bestRuns = runs;
+            }
             if (distinct >= floor) {                // follow the stretch while it lasts
                 if (start < 0) {
                     start = w;
                     peak = 0;
+                    peakRuns = 0;
                 }
                 if (distinct > peak) {
                     peak = distinct;
                     peakAt = w;
                 }
+                if (runs > peakRuns) {
+                    peakRuns = runs;
+                }
             } else if (start >= 0) {
-                found.add(region(hit, nhit, start, w - 2 + wp, k, len, gap, peak, peakAt));
+                found.add(withRuns(region(hit, nhit, start, w - 2 + wp, k, len, gap, peak, peakAt), peakRuns));
                 start = -1;
             }
         }
         if (start >= 0) {
-            found.add(region(hit, nhit, start, len - k, k, len, gap, peak, peakAt));
+            found.add(withRuns(region(hit, nhit, start, len - k, k, len, gap, peak, peakAt), peakRuns));
         }
 
-        final double e = evalue(best, lambda, nw, lf);
+        final double e = evalue(best, lambda, extend, nw);
         lines.add(xn + "\t" + len + "\t" + nw + "\t" + (bestAt + 1) + "\t"
                 + Math.round(100.0 * best / nq) + "\t" + Math.round(100 * identityOf(best, nq, k, lambda)) + "\t"
-                + best + "\t" + String.format(Locale.US, "%.3g", lambda) + "\t" + String.format(Locale.US, "%.2g", e));
+                + best + "\t" + bestRuns + "\t" + String.format(Locale.US, "%.3g", lambda) + "\t" + String.format(Locale.US, "%.2g", e));
 
         for (int[] r : found) {
-            final double ev = evalue(r[2], lambda, nw, lf);
+            final double ev = evalue(r[2], lambda, extend, nw);
             if (ev < 0.01) {
                 hits.add(xn + "\t" + (r[0] + 1) + "\t" + (r[1] + 1) + "\t" + (r[1] - r[0] + 1) + "\t"
                         + (r[3] + 1) + "\t" + Math.round(100.0 * r[2] / nq) + "\t"
-                        + Math.round(100 * identityOf(r[2], nq, k, lambda)) + "\t" + String.format(Locale.US, "%.2g", ev));
+                        + Math.round(100 * identityOf(r[2], nq, k, lambda)) + "\t" + r[4] + "\t" + String.format(Locale.US, "%.2g", ev));
             }
         }
         profiles.add(profile);
@@ -928,7 +1030,7 @@ public final class SequencesSimilarity {
         for (int i = 0; i < Math.min(10, hits.size()); i++) {
             final String[] f = hits.get(i).split("\t");
             System.out.println("   " + f[0] + "  " + f[1] + ".." + f[2] + " (" + f[3] + " bp), best window at " + f[4]
-                    + "  containment " + f[5] + "%  identity " + f[6] + "%  E=" + f[7]);
+                    + "  containment " + f[5] + "%  identity " + f[6] + "%  matches " + f[7] + "  E=" + f[8]);
         }
 
         try (BufferedWriter w = newWriter(reportfile)) {
@@ -941,14 +1043,14 @@ public final class SequencesSimilarity {
               .append(", window=").append(window).append(scaled > 1 ? " bp, sketch k-mers of the query=" : " bp, distinct k-mers of the query=").append(nq).append("\n\n");
 
             sr.append("best window of each sequence\n");
-            sr.append("ID\tlength\twindows\tbest at\tcontainment %\tidentity %\tkmers found\tby chance\tE\n");
+            sr.append("ID\tlength\twindows\tbest at\tcontainment %\tidentity %\tkmers found\tmatches\tby chance\tE\n");
             for (String l : lines) {
                 sr.append(l).append("\n");
             }
             sr.append("\n\n");
 
             sr.append("the regions that hold the query (E < 0.01)\n");
-            sr.append("ID\tstart\tend\tlength\tpeak at\tcontainment %\tidentity %\tE\n");
+            sr.append("ID\tstart\tend\tlength\tpeak at\tcontainment %\tidentity %\tmatches\tE\n");
             for (String l : hits) {
                 sr.append(l).append("\n");
             }
@@ -1033,19 +1135,59 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * How many windows this good a sequence of no relation would be expected to
-     * yield: the Poisson tail of the count, over the number of windows walked.
-     * The k-mers of a window overlap, so this is the usual first approximation,
-     * not an exact probability.
+     * How many windows holding this many k-mers of the query a sequence of no
+     * relation would be expected to yield: the chance of {@code found} or more
+     * under one window, times the number of windows walked.
+     *
+     * The k-mers met by chance come in runs. Chance matches start at a Poisson
+     * rate, and a match of k bases is extended by one more base - one more k-mer
+     * of the query - with probability {@code extend}, so the length of a run is
+     * geometric and the number of k-mers under a window follows the geometric
+     * Poisson (Polya-Aeppli) law of mean {@code lambda}. Its upper tail is far
+     * heavier than that of a Poisson law of the same mean, which is what a
+     * single chance match of a dozen bases beyond k calls for; treating the
+     * k-mers as independent made such a match look significant. The law is
+     * evaluated by its three-term recurrence,
+     *   n p(n) = (r (1-t) + 2 t (n-1)) p(n-1) - t^2 (n-2) p(n-2),   r = lambda (1-t), t = extend.
+     * Windows overlap, so this is still the usual first approximation.
      */
-    private static double evalue(int found, double lambda, int windows, double[] lf) {
+    private static double evalue(int found, double lambda, double extend, int windows) {
         if (found <= 0) {
             return windows;
         }
-        // found never exceeds nq = lf.length - 2, so lf[found] is always in range
-        // log10 of the leading term of P(X >= found), lambda^found * e^-lambda / found!
-        final double log10p = found * Math.log10(lambda) - lambda / Math.log(10) - lf[found];
-        return Math.pow(10, Math.min(0, log10p) + Math.log10(windows));
+        final double t = extend;
+        final double r = lambda * (1 - t);     // the rate at which chance matches start
+        final double c0 = r * (1 - t);
+        double tail;
+        if (found == 1) {
+            tail = -Math.expm1(-r);
+        } else {
+            double a = Math.exp(-r);           // p(n-2), from p(0)
+            double b = c0 * a;                 // p(n-1), from p(1)
+            for (int n = 2; n <= found; n++) {
+                final double c = Math.max(0, ((c0 + 2 * t * (n - 1)) * b - t * t * (n - 2) * a) / n);
+                a = b;
+                b = c;
+            }
+            tail = 0;                          // b is p(found): sum it and what follows
+            for (int n = found + 1; n < found + 100000; n++) {
+                tail += b;
+                final double c = Math.max(0, ((c0 + 2 * t * (n - 1)) * b - t * t * (n - 2) * a) / n);
+                a = b;
+                b = c;
+                if (b <= 1e-17 * tail) {
+                    break;
+                }
+            }
+        }
+        return windows * Math.min(1.0, tail);
+    }
+
+    /** A region and the largest number of separate matches a window of it held. */
+    private static int[] withRuns(int[] region, int runs) {
+        final int[] r = Arrays.copyOf(region, region.length + 1);
+        r[region.length] = runs;
+        return r;
     }
 
     /** number of k-mers the two sorted sets have in common */
@@ -1626,9 +1768,11 @@ public final class SequencesSimilarity {
 
     /**
      * The chance level at window length {@code wlen}: draw windows of that length
-     * from the input content, keep only pairs sharing no exact 25-mer (certainly
-     * not homologous), and take the highest d2* any such pair reaches. Returns -1
-     * when too few windows or too few screened pairs can be drawn to measure it.
+     * from the input content, keep only pairs sharing no exact 25-mer, and place
+     * the level where the largest of that many chance scores is expected, from
+     * the centre and the lower half of their distribution (see below; never above
+     * the highest score any such pair reaches). Returns -1 when too few windows
+     * or too few screened pairs can be drawn to measure it.
      */
     private double vNullFloor(SeqStore st, int wlen, long seed) {
         final int[] eligible = eligibleFor(st, wlen);
@@ -1656,21 +1800,38 @@ public final class SequencesSimilarity {
         if (built < V_MIN_NULL_WINDOWS) {
             return -1;
         }
+        final double[] sc = new double[built * (built - 1) / 2];
         double best = 0;
-        long pairs = 0;
+        int pairs = 0;
         for (int a = 0; a < built; a++) {
             for (int b = a + 1; b < built; b++) {
                 if (intersection(key[a], key[b]) > 0) {
                     continue;   // may be homologous: not part of the null
                 }
-                pairs++;
                 final double s = dot(vec[a], vec[b]);
+                sc[pairs++] = s;
                 if (s > best) {
                     best = s;
                 }
             }
         }
-        return (pairs < V_MIN_NULL_PAIRS) ? -1 : best;
+        if (pairs < V_MIN_NULL_PAIRS) {
+            return -1;
+        }
+        // The 25-mer screen only removes near-identical windows: copies of one element
+        // that have diverged by more than ~10% share no 25-mer, pass it, and would set
+        // the "chance" level to their own score. So the level is not taken from the
+        // top of the sample, where those homologues sit, but from its centre and its
+        // lower half, which they cannot reach: the median plus z times the spread
+        // below the median (median - 15.87th percentile is one sigma of a normal
+        // sample), z being where the largest of this many chance scores is expected.
+        // It never exceeds the largest score seen, so a clean sample is cut as before.
+        Arrays.sort(sc, 0, pairs);
+        final double med = sc[pairs / 2];
+        final double sigma = med - sc[(int) (0.1587 * pairs)];
+        final double l2 = 2 * Math.log(pairs);
+        final double z = Math.sqrt(l2) - (Math.log(Math.log(pairs)) + Math.log(4 * Math.PI)) / (2 * Math.sqrt(l2));
+        return Math.max(0, Math.min(best, med + z * sigma));
     }
 
     private int[] eligibleFor(SeqStore st, int wlen) {
@@ -1836,6 +1997,40 @@ public final class SequencesSimilarity {
         return row;
     }
 
+    /**
+     * The counts of the spacing features of one sequence: as {@link #countKmersOne},
+     * but a word and its reverse complement fall in the same column.
+     */
+    private int[] countSpacingOne(String s) {
+        final int[] tbl = spIndex;
+        if (tbl == null) {
+            return countKmersOne(s);
+        }
+        final int[] row = new int[spKeys.length];
+        final int mask = (1 << (2 * kmer)) - 1;
+        final int k = kmer;
+        int code = 0, valid = 0;
+        for (int i = 0, e = s.length(); i < e; i++) {
+            final char c = s.charAt(i);
+            final int b = (c < 128) ? BASE[c] : -1;
+            if (b < 0) {
+                valid = 0;
+                continue;
+            }
+            code = ((code << 2) | b) & mask;
+            if (valid < k) {
+                valid++;
+            }
+            if (valid == k) {
+                final int x = tbl[code];
+                if (x >= 0) {
+                    row[x]++;
+                }
+            }
+        }
+        return row;
+    }
+
     private int[][] countKmers() {
         final int nseq = seq.length;
         final int nkmers = pt.size();
@@ -1923,36 +2118,6 @@ public final class SequencesSimilarity {
         }
     }
 
-    static double similarity(double value) {     // diffFraction = d 0.0 - 1.0
-        return Math.exp(-K * (1 - value));
-    }
-
-    private static final double K = Math.log(2.0) / 0.2;   // drop to 0.5 with 20% differences
-
-    /**
-     * The two terms the innermost loop sums, for every (v0,v1) pair of
-     * percentages. They are the very same expressions, evaluated on the very
-     * same values, so the sums stay bit for bit the ones computed before; what
-     * it saves is a Math.exp() in a loop that runs O(nseq^2 * nkmers^2) times.
-     * v0 = v1 = 0 gives 0/0 = NaN, which the original (t <= 1) rejected: both
-     * terms are 0 there, and adding 0 to these sums, which never go below 0,
-     * leaves them untouched.
-     */
-    private static final double[] RATIO = new double[101 * 101];
-    private static final double[] WEIGHT = new double[101 * 101];
-
-    static {
-        for (int v0 = 0; v0 <= 100; v0++) {
-            for (int v1 = 0; v1 <= 100; v1++) {
-                final double t = (v0 > v1) ? (double) v1 / v0 : (double) v0 / v1;
-                if (t <= 1) {
-                    RATIO[v0 * 101 + v1] = t;
-                    WEIGHT[v0 * 101 + v1] = 1 - similarity(t);
-                }
-            }
-        }
-    }
-
     /** a/c/g/t on two bits, -1 for every other symbol. */
     private static final int[] BASE = new int[128];
 
@@ -1967,6 +2132,8 @@ public final class SequencesSimilarity {
     private final HashMap<String, Integer> pt;
     private final String[] keys;
     private final int[] codeIndex;
+    private int[] spIndex;      // 2-bit code -> spacing feature (a word and its reverse complement share one)
+    private String[] spKeys;    // the names of the spacing features
     private final int kmer;
     private final int mod;
     private String fPath = "";
@@ -1978,7 +2145,6 @@ public final class SequencesSimilarity {
     private String[] seq;
     private String[] sname;
     private final int minkmer = 1;
-    private final int minvec = 2;
 
     private static final String[] RE4MERS = {"aatt", "ttaa", "acgt", "agct", "tgca", "tcga", "catg", "ctag", "gatc", "gtac", "ccgg", "ggcc"};
     private static final String[] RE6MERS = {"aaattt", "tttaaa", "aatatt", "taatta", "attaat", "ttataa", "atgcat", "tcatga", "ttgcaa", "acatgt", "aagctt", "catatg", "tgatca", "gaattc", "tctaga", "agatct", "tgtaca", "caattg", "cttaag", "agtact", "ccatgg", "tagcta", "actagt", "gatatc", "ctatag", "tggcca", "ctgcag", "gtatac", "gcatgc", "gttaac", "cagctg", "aggcct", "gagctc", "ggatcc", "cctagg", "gtgcac", "ggtacc", "cacgtg", "gctagc", "ttcgaa", "aacgtt", "tacgta", "ctcgag", "atcgat", "gggccc", "tccgga", "gacgtc", "agcgct", "tgcgca", "accggt", "ggcgcc", "cccggg", "gtcgac", "gccggc", "gcgcgc", "ccgcgg", "tcgcga", "cggccg", "acgcgt", "cgatcg", "cgtacg"};

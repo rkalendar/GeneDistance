@@ -20,6 +20,7 @@ public class GeneDistance {
 
         String infile = null;
         int kmer = 4;
+        boolean kmerGiven = false;   // -vector has a default set of its own when none is named
         int KmerCounter = 0;
         int statistic = 0;   // 0 = the k-mer spacing measure, otherwise COSINE / D2STAR / VECTOR
         boolean spacing = false;  // -spacing asks for the k-mer spacing measure (the former default)
@@ -84,6 +85,7 @@ public class GeneDistance {
                 scaled = scaledOf(opt.substring(7).trim(), a);
             } else if (opt.startsWith("kmer=")) {
                 kmer = model(opt.substring(5).trim(), a);
+                kmerGiven = true;
             } else {
                 //fail("Unknown option: " + a);
             }
@@ -97,6 +99,12 @@ public class GeneDistance {
         // run it. -spacing asks for the former default (the k-mer spacing measure).
         if (statistic == 0 && !spacing && KmerCounter == 0 && contain == 0 && scan == 0) {
             statistic = SequencesSimilarity.VECTOR;
+        }
+        // -vector compares the composition of windows: the twelve palindromic 4-mers of
+        // the general default (-kmer=4) are too few for that, so unless a set is named
+        // it works on the 4-mer set 41.
+        if (statistic == SequencesSimilarity.VECTOR && !kmerGiven) {
+            kmer = VECTOR_DEFAULT_KMER;
         }
 
         File target = new File(infile);
@@ -286,7 +294,9 @@ public class GeneDistance {
                     System.out.println("No sequences found to process.");
                     return USAGE_ERROR;
                 }
-                System.out.println("Sequences: " + nseq + ", k-mers: " + s1.getKmerCount());
+                System.out.println("Sequences: " + nseq + ", k-mers: " + s1.getKmerCount()
+                        + (s1.getSpacingCount() != s1.getKmerCount()
+                                ? ", compared as " + s1.getSpacingCount() + " features (each word pooled with its reverse complement)" : ""));
                 s1.SetPaths(folder, "_k" + s1.getModel() + tag);
                 s1.RunStream(infiles);
                 System.out.println("Report: " + s1.getReportFile());
@@ -322,6 +332,7 @@ public class GeneDistance {
 
     private static final int AUTO_K = -1;
     private static final int AUTO_SCALE = -1;
+    private static final int VECTOR_DEFAULT_KMER = 41;
 
     /** Downsampling that keeps the biggest sketch near a couple million k-mers. */
     private static int autoScaled(long longest) {
@@ -411,7 +422,8 @@ public class GeneDistance {
         System.out.println("  back in as input - and all the sequences are pooled into one analysis.");
         System.out.println();
         System.out.println("Options:");
-        System.out.println("  -kmer=N      set of k-mers used in the analysis (default: -kmer=4):");
+        System.out.println("  -kmer=N      set of k-mers used in the analysis (default: -kmer=4; for -vector,");
+        System.out.println("               -kmer=" + VECTOR_DEFAULT_KMER + "):");
         for (int m : SequencesSimilarity.MODELS) {
             System.out.println(String.format("                 %-4d %s", m, SequencesSimilarity.modelInfo(m)));
         }
@@ -423,8 +435,10 @@ public class GeneDistance {
         System.out.println("               the shared part. -contain=K sets the exact k in one go, as -ksize=K;");
         System.out.println("  -scan        where each sequence holds the query: a window the size of the query");
         System.out.println("  -scan=N      is walked along them, and every region that holds it is reported with");
-        System.out.println("               its position, its identity and an E-value. The query is the first");
-        System.out.println("               sequence of the input, or the N-th;");
+        System.out.println("               its position, its identity, the number of separate matches and an");
+        System.out.println("               E-value drawn from that number and from the base composition of the");
+        System.out.println("               sequence searched. The query is the first sequence of the input, or");
+        System.out.println("               the N-th;");
         System.out.println("  -ksize=K     the k that -contain and -scan use (6-31, 11-16 suits most cases).");
         System.out.println("               Left out, it is chosen for the length of the sequences. Note that");
         System.out.println("               -kmer= names one of the sets above and does not apply to those two;");
@@ -445,8 +459,16 @@ public class GeneDistance {
         System.out.println("               length - a short one is compared to the best window of a longer one, on");
         System.out.println("               either strand, and scores no better than chance are dropped (the chance");
         System.out.println("               level is measured from the input per length scale, for scales up to");
-        System.out.println("               ~6 kb; above that chance is ~0 and the scale is left uncut);");
-        System.out.println("  -spacing     the former default: how the k-mers are spaced inside each sequence;");
+        System.out.println("               ~6 kb; above that chance is ~0 and the scale is left uncut). It is");
+        System.out.println("               meant for near-identical fragments: copies that have diverged by more");
+        System.out.println("               than ~10% mostly fall below the chance level - use -contain for those;");
+        System.out.println("  -spacing     the k-mer spacing signature: the sequences are compared through the");
+        System.out.println("               ratios of the average spacings of the k-mers of the set, a word being");
+        System.out.println("               pooled with its reverse complement. The result does not depend on the");
+        System.out.println("               length of a sequence nor on its strand. It tells whether two sequences");
+        System.out.println("               have the same composition (the same genome), not whether they are");
+        System.out.println("               homologous, and needs long sequences: ~50 kb for 4-mers, ~1 Mb for");
+        System.out.println("               6-mers;");
         System.out.println("  -kmerstat    report the k-mer distances of each sequence, instead of comparing them;");
         System.out.println("  -kmer2stat   report the k-mer distances averaged over all the sequences;");
         System.out.println("  -h, --help   print this help and exit (-? and /? do the same);");
