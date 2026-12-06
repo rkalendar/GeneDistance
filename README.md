@@ -74,9 +74,10 @@ java -version
 
 To run the project from the command line. Command-line options, separated by spaces. 
 The executive file ```GeneDistance.jar``` is in the ```dist``` directory, which can be copied to any location. 
-Go to the target folder and type the following; an individual file or a file folder can be specified:
+From the folder of the repository type the following (if the jar was copied elsewhere, give its own path
+instead of ```dist/GeneDistance.jar```); an individual file or a file folder can be specified:
 
-```java -jar GeneDistance.jar <target_file_path/Folder_path>```
+```java -jar dist/GeneDistance.jar <target_file_path/Folder_path>```
 
 
 ### Basic usage:
@@ -85,7 +86,7 @@ Go to the target folder and type the following; an individual file or a file fol
 
 The full list of the options is printed by:
 
-```java -jar GeneDistance.jar --help```
+```java -jar dist/GeneDistance.jar --help```
 
 
 ### Options:
@@ -353,7 +354,7 @@ hundred thousand windows is not mistaken for a find.
 On ```test/2.txt```, looking for the 18S rRNA of the macaque (the first sequence):
 
 ```
-> java -jar GeneDistance.jar test/2.txt -scan
+> java -jar dist/GeneDistance.jar test/2.txt -scan
 
 Query: 18S_Macaca_mulatta (1868 bp, 1856 distinct k-mers of length 11)
 5 region(s) hold the query.
@@ -420,12 +421,14 @@ cannot be read there ends at 1, or at 0 on a partial report when only some of th
 
 ### Examples:
 ```
-java -jar C:\GeneDistance\dist\GeneDistance.jar C:\KmersPattern\test\t1.txt
+java -jar dist/GeneDistance.jar test/2.txt
+
+java -jar dist/GeneDistance.jar test/2.txt -contain
+
+java -jar dist/GeneDistance.jar test/2.txt -kmerstat
 
 java -jar C:\GeneDistance\dist\GeneDistance.jar E:\Genomes\Oryza_sativa\ 
 
 java -jar C:\GeneDistance\dist\GeneDistance.jar E:\Genomes\Oryza_sativa\ -kmer=41
-
-java -jar C:\GeneDistance\dist\GeneDistance.jar C:\KmersPattern\test\t1.txt -kmerstat
 
 ```
