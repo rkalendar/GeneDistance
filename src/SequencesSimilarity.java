@@ -3,7 +3,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -29,33 +28,63 @@ public final class SequencesSimilarity {
         return false;
     }
 
-    /** The set itself, so that no count can drift away from the table it describes. */
+    /**
+     * The set itself, so that no count can drift away from the table it
+     * describes.
+     */
     private static String[] mers(int m) {
         switch (m) {
-            case 5:   return RE5MERS;
-            case 6:   return RE6MERS;
-            case 8:   return RE8MERS;
-            case 10:  return RE10MERS;
-            case 41:  return K4MERS;
-            case 61:  return R6MERS;
-            case 81:  return R8MERS;
-            case 101: return R10MERS;
-            default:  return RE4MERS;   // 4
+            case 5:
+                return RE5MERS;
+            case 6:
+                return RE6MERS;
+            case 8:
+                return RE8MERS;
+            case 10:
+                return RE10MERS;
+            case 41:
+                return K4MERS;
+            case 61:
+                return R6MERS;
+            case 81:
+                return R8MERS;
+            case 101:
+                return R10MERS;
+            default:
+                return RE4MERS;   // 4
         }
     }
 
     public static String modelInfo(int m) {
         String s;
         switch (m) {
-            case 5:   s = "symmetric 5-mers";       break;
-            case 6:   s = "symmetric 6-mers";       break;
-            case 8:   s = "symmetric 8-mers";       break;
-            case 10:  s = "symmetric 10-mers";      break;
-            case 41:  s = "non-symmetric 4-mers";   break;
-            case 61:  s = "non-symmetric 6-mers";   break;
-            case 81:  s = "non-symmetric 8-mers";   break;
-            case 101: s = "non-symmetric 10-mers";  break;
-            default:  s = "symmetric and mirror 4-mers"; break;
+            case 5:
+                s = "symmetric 5-mers";
+                break;
+            case 6:
+                s = "symmetric 6-mers";
+                break;
+            case 8:
+                s = "symmetric 8-mers";
+                break;
+            case 10:
+                s = "symmetric 10-mers";
+                break;
+            case 41:
+                s = "non-symmetric 4-mers";
+                break;
+            case 61:
+                s = "non-symmetric 6-mers";
+                break;
+            case 81:
+                s = "non-symmetric 8-mers";
+                break;
+            case 101:
+                s = "non-symmetric 10-mers";
+                break;
+            default:
+                s = "symmetric and mirror 4-mers";
+                break;
         }
         return s + ", " + mers(m).length;
     }
@@ -81,12 +110,13 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * The features of the spacing measure: every word of the set pooled with its
-     * reverse complement, so that the count of a feature is the same whichever
-     * strand was sequenced. A palindromic word is its own reverse complement, so
-     * the palindromic sets are left exactly as they are; in the other sets a word
-     * and its reverse complement, counted separately before, become one feature
-     * (the reverse complement is counted even when the set does not list it).
+     * The features of the spacing measure: every word of the set pooled with
+     * its reverse complement, so that the count of a feature is the same
+     * whichever strand was sequenced. A palindromic word is its own reverse
+     * complement, so the palindromic sets are left exactly as they are; in the
+     * other sets a word and its reverse complement, counted separately before,
+     * become one feature (the reverse complement is counted even when the set
+     * does not list it).
      */
     private void buildSpacingFeatures() {
         if (codeIndex == null) {       // not a plain acgt set: nothing to pool
@@ -123,7 +153,10 @@ public final class SequencesSimilarity {
         return code;
     }
 
-    /** The number of features the spacing measure compares (words pooled with their reverse complement). */
+    /**
+     * The number of features the spacing measure compares (words pooled with
+     * their reverse complement).
+     */
     public int getSpacingCount() {
         return spKeys.length;
     }
@@ -169,7 +202,9 @@ public final class SequencesSimilarity {
         }
     }
 
-    /** Names the report files for a streaming mode that never calls SetFolder. */
+    /**
+     * Names the report files for a streaming mode that never calls SetFolder.
+     */
     public void SetPaths(String filePath, String sfx) {
         basePath = filePath;
         reportfile = filePath + sfx + ".xls";
@@ -226,8 +261,8 @@ public final class SequencesSimilarity {
      * The two files used to be produced by two passes (RunTree and RunPattern)
      * that each rebuilt the same k-mer count matrix and each ran the same
      * O(nseq^2 * nkmers^2) comparison. The two metrics only differ in how the
-     * terms of that comparison are summed, so they are now gathered together
-     * in a single pass.
+     * terms of that comparison are summed, so they are now gathered together in
+     * a single pass.
      */
     public void Run() throws IOException {
         final int nseq = seq.length;
@@ -242,10 +277,10 @@ public final class SequencesSimilarity {
 
     /**
      * As {@link #Run()}, but the counts and lengths are built by streaming the
-     * files one record at a time, so the sequences are never all in memory - only
-     * the small per-record count vectors. This is sequential like -d2star, so it
-     * needs no random access and streams directly (no SeqStore). Byte for byte the
-     * same output on the same input.
+     * files one record at a time, so the sequences are never all in memory -
+     * only the small per-record count vectors. This is sequential like -d2star,
+     * so it needs no random access and streams directly (no SeqStore). Byte for
+     * byte the same output on the same input.
      */
     public void RunStream(String[] files) throws IOException {
         final List<String> names = new ArrayList<>();
@@ -382,27 +417,28 @@ public final class SequencesSimilarity {
      * The spacing of feature i is x_i = L / q_i, and two sequences A and B are
      * compared through the ratios of the spacings of every pair of features:
      *
-     *     F_ij = min(r_ij(A), r_ij(B)) / max(r_ij(A), r_ij(B)),   r_ij = x_i / x_j = q_j / q_i
-     *     S    = mean of F_ij over the pairs i < j of features seen at least twice in both
+     * F_ij = min(r_ij(A), r_ij(B)) / max(r_ij(A), r_ij(B)), r_ij = x_i / x_j =
+     * q_j / q_i S = mean of F_ij over the pairs i < j of features seen at least
+     * twice in both
      *
      * The length L cancels in r_ij, so the counts are all that is needed. With
      * d_i = ln q_i(A) - ln q_i(B), the log fold-change of feature i,
      *
-     *     F_ij = exp(-|d_i - d_j|)
+     * F_ij = exp(-|d_i - d_j|)
      *
      * which depends only on the differences of d. Sorted in ascending order,
      * |d_i - d_j| = d_j - d_i for i < j, so
      *
-     *     sum_{i<j} F_ij = sum_j exp(-d_j) * (exp(d_1) + ... + exp(d_{j-1}))
+     * sum_{i<j} F_ij = sum_j exp(-d_j) * (exp(d_1) + ... + exp(d_{j-1}))
      *
      * and the inner sums are prefix sums: S is obtained exactly in O(n log n)
      * for n features, where the pairwise definition needs O(n^2). Every pair of
      * features carries the same weight, whatever the order of the table.
      *
-     * S = 1 exactly when the two count vectors are proportional (same signature,
-     * any length); the report holds 100 * S and the MEGA file the distance 1 - S.
-     * S measures composition, not homology: two unrelated sequences of the same
-     * composition tend to S = 1 as they grow longer.
+     * S = 1 exactly when the two count vectors are proportional (same
+     * signature, any length); the report holds 100 * S and the MEGA file the
+     * distance 1 - S. S measures composition, not homology: two unrelated
+     * sequences of the same composition tend to S = 1 as they grow longer.
      */
     private void pairwise(int[][] m2, int nseq, int nkmers, double[][] similarity, double[][] distance) {
         // the natural log of every count once; NaN marks a feature seen fewer than twice
@@ -447,7 +483,9 @@ public final class SequencesSimilarity {
         });
     }
 
-    /** A pair is compared only on this many shared features or more. */
+    /**
+     * A pair is compared only on this many shared features or more.
+     */
     private static final int MIN_SHARED = 4;
 
     /**
@@ -466,7 +504,7 @@ public final class SequencesSimilarity {
      * How much of each sequence occurs in each other one: the CONTAINMENT
      * index, on the whole k-mer space rather than on a curated set.
      *
-     *    C(A,B) = |kmers(A) & kmers(B)| / |kmers(A)|
+     * C(A,B) = |kmers(A) & kmers(B)| / |kmers(A)|
      *
      * It is asymmetric on purpose - that is the whole point. A measure of the
      * composition of a sequence as a whole, however good, cannot see a 300 bp
@@ -490,10 +528,11 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * Containment with a FracMinHash sketch: only k-mers whose hash falls in the
-     * bottom 1/{@code scaled} of the hash space are kept, so a 2 Gb genome's set
-     * shrinks by that factor - from ~16 GB to ~16 MB at scaled = 1000 - while the
-     * containment estimated from the kept fraction stays unbiased. {@code scaled
+     * Containment with a FracMinHash sketch: only k-mers whose hash falls in
+     * the bottom 1/{@code scaled} of the hash space are kept, so a 2 Gb
+     * genome's set shrinks by that factor - from ~16 GB to ~16 MB at scaled =
+     * 1000 - while the containment estimated from the kept fraction stays
+     * unbiased. {@code scaled
      * = 1} keeps every k-mer, the exact measure, byte for byte as before.
      */
     public void RunContainment(int k, int scaled) throws IOException {
@@ -511,8 +550,9 @@ public final class SequencesSimilarity {
     /**
      * Containment with the k-mer sets built by streaming the files, so the
      * sequences are never held in memory - a 2 Gb genome costs only its sketch,
-     * whatever the number of chromosomes. The result is byte for byte the one the
-     * in-memory {@link #RunContainment(int,int)} produces on the same input.
+     * whatever the number of chromosomes. The result is byte for byte the one
+     * the in-memory {@link #RunContainment(int,int)} produces on the same
+     * input.
      */
     public void RunContainmentStream(String[] files, int k, int scaled) throws IOException {
         final long maxHash = maxHashForScale(scaled);
@@ -657,7 +697,10 @@ public final class SequencesSimilarity {
         return size == 0 ? 0 : (double) shared / size;
     }
 
-    /** the larger of the two containments of a pair, so that it does not depend on which is longer */
+    /**
+     * the larger of the two containments of a pair, so that it does not depend
+     * on which is longer
+     */
     private static double maxContainment(int shared, int a, int b) {
         int m = Math.min(a, b);
         return m == 0 ? 0 : (double) shared / m;
@@ -751,10 +794,10 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * Scan by streaming the files, so neither the subjects nor the query are ever
-     * all in memory at once: the query is read once for its k-mer index, then each
-     * subject is streamed in, scanned and dropped. Byte for byte the result of the
-     * in-memory {@link #RunScan(int,int,int)} on the same input.
+     * Scan by streaming the files, so neither the subjects nor the query are
+     * ever all in memory at once: the query is read once for its k-mer index,
+     * then each subject is streamed in, scanned and dropped. Byte for byte the
+     * result of the in-memory {@link #RunScan(int,int,int)} on the same input.
      */
     public void RunScanStream(String[] files, int query, int k, int scaled) throws IOException {
         final long maxHash = maxHashForScale(scaled);
@@ -810,11 +853,12 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * The k-mers of the query, counted by base composition: entry a*(k+1)^2 + c*(k+1) + g
-     * is the number of them made of a adenines, c cytosines and g guanines (the rest
-     * thymines). How often chance puts a k-mer in a subject depends on the subject's
-     * base composition and on that of the k-mer only, so this histogram, built once,
-     * gives the chance level against any subject in a few thousand operations.
+     * The k-mers of the query, counted by base composition: entry a*(k+1)^2 +
+     * c*(k+1) + g is the number of them made of a adenines, c cytosines and g
+     * guanines (the rest thymines). How often chance puts a k-mer in a subject
+     * depends on the subject's base composition and on that of the k-mer only,
+     * so this histogram, built once, gives the chance level against any subject
+     * in a few thousand operations.
      */
     private static int[] compositionClasses(long[] qk, int k) {
         final int m = k + 1;
@@ -840,12 +884,12 @@ public final class SequencesSimilarity {
 
     /**
      * The number of distinct k-mers of the query that chance alone puts under a
-     * window of {@code wp} k-mer positions of a subject whose base frequencies are
-     * {@code f}: the sum, over the k-mers of the query, of 1 - (1 - p)^wp, p being
-     * the probability that a position of the subject starts that k-mer or its
-     * reverse complement. Taking p = 4^-k for every k-mer, as was done before,
-     * is wrong by orders of magnitude for an AT-rich k-mer in AT-rich DNA, and made
-     * unrelated sequences look significant.
+     * window of {@code wp} k-mer positions of a subject whose base frequencies
+     * are {@code f}: the sum, over the k-mers of the query, of 1 - (1 - p)^wp,
+     * p being the probability that a position of the subject starts that k-mer
+     * or its reverse complement. Taking p = 4^-k for every k-mer, as was done
+     * before, is wrong by orders of magnitude for an AT-rich k-mer in AT-rich
+     * DNA, and made unrelated sequences look significant.
      */
     private static double chanceLevel(int[] qComp, int k, double[] f, int wp) {
         final int m = k + 1;
@@ -869,7 +913,10 @@ public final class SequencesSimilarity {
         return lambda;
     }
 
-    /** Base frequencies of a sequence (a, c, g, t), with a pseudo-count so that none is zero. */
+    /**
+     * Base frequencies of a sequence (a, c, g, t), with a pseudo-count so that
+     * none is zero.
+     */
     private static double[] baseFrequencies(String s) {
         final long[] n = new long[4];
         for (int i = 0, e = s.length(); i < e; i++) {
@@ -898,8 +945,8 @@ public final class SequencesSimilarity {
 
     /**
      * Walks the window along one subject and appends its best window, its hit
-     * regions and its profile. Identical whether the subject came from memory or a
-     * stream - the only inputs are the subject's name and bases.
+     * regions and its profile. Identical whether the subject came from memory
+     * or a stream - the only inputs are the subject's name and bases.
      */
     private void scanSubject(String rawName, String s, int k, int scaled, int nq,
             HashMap<Long, Integer> qi, int window, int[] qComp, long maxHash, boolean sketch,
@@ -1077,7 +1124,7 @@ public final class SequencesSimilarity {
                 sr.append(", FracMinHash scaled=").append(scaled).append(" (estimated)");
             }
             sr.append(", query=").append(queryName)
-              .append(", window=").append(window).append(scaled > 1 ? " bp, sketch k-mers of the query=" : " bp, distinct k-mers of the query=").append(nq).append("\n\n");
+                    .append(", window=").append(window).append(scaled > 1 ? " bp, sketch k-mers of the query=" : " bp, distinct k-mers of the query=").append(nq).append("\n\n");
 
             sr.append("best window of each sequence\n");
             sr.append("ID\tlength\twindows\tbest at\tcontainment %\tidentity %\tkmers found\tmatches\tby chance\tE\n");
@@ -1163,7 +1210,10 @@ public final class SequencesSimilarity {
         return sname[j].replace(' ', '_').replace(',', '_');
     }
 
-    /** identity of the found part, from the share of the query k-mers that are there */
+    /**
+     * identity of the found part, from the share of the query k-mers that are
+     * there
+     */
     private static double identityOf(int found, int nq, int k, double lambda) {
         if (nq == 0 || found < 5 || found <= 10 * lambda) {
             return 0;
@@ -1177,16 +1227,16 @@ public final class SequencesSimilarity {
      * under one window, times the number of windows walked.
      *
      * The k-mers met by chance come in runs. Chance matches start at a Poisson
-     * rate, and a match of k bases is extended by one more base - one more k-mer
-     * of the query - with probability {@code extend}, so the length of a run is
-     * geometric and the number of k-mers under a window follows the geometric
-     * Poisson (Polya-Aeppli) law of mean {@code lambda}. Its upper tail is far
-     * heavier than that of a Poisson law of the same mean, which is what a
-     * single chance match of a dozen bases beyond k calls for; treating the
-     * k-mers as independent made such a match look significant. The law is
-     * evaluated by its three-term recurrence,
-     *   n p(n) = (r (1-t) + 2 t (n-1)) p(n-1) - t^2 (n-2) p(n-2),   r = lambda (1-t), t = extend.
-     * Windows overlap, so this is still the usual first approximation.
+     * rate, and a match of k bases is extended by one more base - one more
+     * k-mer of the query - with probability {@code extend}, so the length of a
+     * run is geometric and the number of k-mers under a window follows the
+     * geometric Poisson (Polya-Aeppli) law of mean {@code lambda}. Its upper
+     * tail is far heavier than that of a Poisson law of the same mean, which is
+     * what a single chance match of a dozen bases beyond k calls for; treating
+     * the k-mers as independent made such a match look significant. The law is
+     * evaluated by its three-term recurrence, n p(n) = (r (1-t) + 2 t (n-1))
+     * p(n-1) - t^2 (n-2) p(n-2), r = lambda (1-t), t = extend. Windows overlap,
+     * so this is still the usual first approximation.
      */
     private static double evalue(int found, double lambda, double extend, int windows) {
         if (found <= 0) {
@@ -1220,14 +1270,18 @@ public final class SequencesSimilarity {
         return windows * Math.min(1.0, tail);
     }
 
-    /** A region and the largest number of separate matches a window of it held. */
+    /**
+     * A region and the largest number of separate matches a window of it held.
+     */
     private static int[] withRuns(int[] region, int runs) {
         final int[] r = Arrays.copyOf(region, region.length + 1);
         r[region.length] = runs;
         return r;
     }
 
-    /** number of k-mers the two sorted sets have in common */
+    /**
+     * number of k-mers the two sorted sets have in common
+     */
     private static int intersection(long[] a, long[] b) {
         int i = 0, j = 0, n = 0;
         while (i < a.length && j < b.length) {
@@ -1248,17 +1302,20 @@ public final class SequencesSimilarity {
      * FracMinHash: the largest hash a k-mer may have and still be kept, for a
      * downsampling factor of {@code scaled}. About one k-mer in {@code scaled}
      * passes, so a genome's k-mer set shrinks by that factor while the
-     * containment estimated from the kept fraction stays unbiased (Irber et al.,
-     * sourmash; Hera, Pierce-Ward & Koslicki, Genome Research, 2023).
+     * containment estimated from the kept fraction stays unbiased (Irber et
+     * al., sourmash; Hera, Pierce-Ward & Koslicki, Genome Research, 2023).
      *
-     * <p>{@code scaled <= 1} returns -1L (every hash passes) - the exact set,
-     * bit for bit what the tool produced before sketching existed.
+     * <p>
+     * {@code scaled <= 1} returns -1L (every hash passes) - the exact set, bit
+     * for bit what the tool produced before sketching existed.
      */
     static long maxHashForScale(int scaled) {
         return (scaled <= 1) ? -1L : Long.divideUnsigned(-1L, scaled);
     }
 
-    /** SplitMix64 finalizer: spreads a packed k-mer code uniformly over 64 bits. */
+    /**
+     * SplitMix64 finalizer: spreads a packed k-mer code uniformly over 64 bits.
+     */
     private static long mix64(long z) {
         z = (z ^ (z >>> 30)) * 0xbf58476d1ce4e5b9L;
         z = (z ^ (z >>> 27)) * 0x94d049bb133111ebL;
@@ -1344,21 +1401,20 @@ public final class SequencesSimilarity {
      *
      * Here every occurrence counts. Two statistics are offered:
      *
-     *   COSINE  cos(X,Y) = sum(Xw*Yw) / (sqrt(sum Xw^2) * sqrt(sum Yw^2))
-     *           The vectors are compared by their direction alone, so the
-     *           length of the sequences drops out. But every stretch of DNA
-     *           has a broadly similar k-mer composition, so the measure keeps
-     *           a high floor: two unrelated sequences still score around 0.7.
+     * COSINE cos(X,Y) = sum(Xw*Yw) / (sqrt(sum Xw^2) * sqrt(sum Yw^2)) The
+     * vectors are compared by their direction alone, so the length of the
+     * sequences drops out. But every stretch of DNA has a broadly similar k-mer
+     * composition, so the measure keeps a high floor: two unrelated sequences
+     * still score around 0.7.
      *
-     *   D2STAR  the count of each k-mer is first centred on what the base
-     *           composition of that very sequence leads one to expect,
-     *              Xw~ = (Xw - Ew) / sqrt(Ew),   Ew = (L-k+1) * prod p(base),
-     *           and the centred vectors are then compared as above. What is
-     *           left is the departure from chance, so unrelated sequences fall
-     *           to nearly zero and the measure separates far better. This is
-     *           the d2* of Reinert, Chew, Sun & Waterman (J Comput Biol, 2009)
-     *           and Song et al. (Brief Bioinform, 2014), written for exactly
-     *           this problem - sequences of unequal length.
+     * D2STAR the count of each k-mer is first centred on what the base
+     * composition of that very sequence leads one to expect, Xw~ = (Xw - Ew) /
+     * sqrt(Ew), Ew = (L-k+1) * prod p(base), and the centred vectors are then
+     * compared as above. What is left is the departure from chance, so
+     * unrelated sequences fall to nearly zero and the measure separates far
+     * better. This is the d2* of Reinert, Chew, Sun & Waterman (J Comput Biol,
+     * 2009) and Song et al. (Brief Bioinform, 2014), written for exactly this
+     * problem - sequences of unequal length.
      *
      * The report holds the similarity in percent; the MEGA file holds the
      * angular distance acos(s)/pi, which is a proper metric in [0,1].
@@ -1374,10 +1430,10 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * As {@link #RunFrequency(int)}, but the count and expected vectors are built
-     * by streaming the files one record at a time, so the sequences are never all
-     * in memory - only the small per-record vectors (palette-sized). Byte for byte
-     * the same output on the same input.
+     * As {@link #RunFrequency(int)}, but the count and expected vectors are
+     * built by streaming the files one record at a time, so the sequences are
+     * never all in memory - only the small per-record vectors (palette-sized).
+     * Byte for byte the same output on the same input.
      */
     public void RunFrequencyStream(String[] files, int statistic) throws IOException {
         final boolean d2 = (statistic == D2STAR);
@@ -1543,22 +1599,24 @@ public final class SequencesSimilarity {
 
     /**
      * Compares the sequences on their k-mer composition in the manner of
-     * TotalRepeats' -vector, so that homology is found even between fragments of
-     * very different length. Unlike RunFrequency, which compares whole vectors,
-     * here a short sequence is matched against the best scale-matched WINDOW of a
-     * longer one, on either strand, and a score is believed only when it stands
-     * clear of the chance level measured for that length scale.
+     * TotalRepeats' -vector, so that homology is found even between fragments
+     * of very different length. Unlike RunFrequency, which compares whole
+     * vectors, here a short sequence is matched against the best scale-matched
+     * WINDOW of a longer one, on either strand, and a score is believed only
+     * when it stands clear of the chance level measured for that length scale.
      *
-     * The report holds the similarity in percent; the MEGA file holds the angular
-     * distance, and a pair judged no better than chance is set to 0 / distance 1.
+     * The report holds the similarity in percent; the MEGA file holds the
+     * angular distance, and a pair judged no better than chance is set to 0 /
+     * distance 1.
      */
     /**
      * -vector reading from a {@link SeqStore}, so the input is streamed into a
      * segmented store rather than an array of Strings: the corpus (and a single
-     * record) may exceed 2 GB, and the reverse-complement of each record is built
-     * and dropped instead of held for every sequence at once. Byte for byte the
-     * result of the array-backed version on the same input; the windows the store
-     * slices are the same substrings the old code took from the Strings.
+     * record) may exceed 2 GB, and the reverse-complement of each record is
+     * built and dropped instead of held for every sequence at once. Byte for
+     * byte the result of the array-backed version on the same input; the
+     * windows the store slices are the same substrings the old code took from
+     * the Strings.
      */
     public void RunVector(SeqStore st) throws IOException {
         final int nseq = st.count();
@@ -1636,11 +1694,11 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * The score of one pair: the shorter sequence against the best window of the
-     * longer at the shorter's scale (or whole-against-whole when their lengths are
-     * within {@link #V_WINDOW_MIN_RATIO}), on the better of the two strands. A
-     * result at or below the calibrated chance level of the shorter's length scale
-     * is returned as 0.
+     * The score of one pair: the shorter sequence against the best window of
+     * the longer at the shorter's scale (or whole-against-whole when their
+     * lengths are within {@link #V_WINDOW_MIN_RATIO}), on the better of the two
+     * strands. A result at or below the calibrated chance level of the
+     * shorter's length scale is returned as 0.
      */
     private double vectorPair(SeqStore st, int i, int j, double[][] wF, double[][] wR, double[] floor) {
         final int shortIdx = st.length(i) <= st.length(j) ? i : j;
@@ -1681,7 +1739,10 @@ public final class SequencesSimilarity {
         return s;
     }
 
-    /** The sqrt(2)-spaced length class of a sequence; the null scales with log length, not length. */
+    /**
+     * The sqrt(2)-spaced length class of a sequence; the null scales with log
+     * length, not length.
+     */
     private static int vClass(int len) {
         if (len <= V_CLASS_BASE) {
             return 0;
@@ -1690,12 +1751,17 @@ public final class SequencesSimilarity {
         return Math.max(0, Math.min(V_CLASS_COUNT - 1, c));
     }
 
-    /** The representative (shortest) length of a class. */
+    /**
+     * The representative (shortest) length of a class.
+     */
     private static int vClassLen(int c) {
         return (int) Math.round(V_CLASS_BASE * Math.pow(2, c / 2.0));
     }
 
-    /** Reverse complement; a non-acgt symbol passes through and is never counted. */
+    /**
+     * Reverse complement; a non-acgt symbol passes through and is never
+     * counted.
+     */
     private static String revcomp(String s) {
         final int n = s.length();
         final char[] r = new char[n];
@@ -1708,9 +1774,9 @@ public final class SequencesSimilarity {
 
     /**
      * The d2* unit vector of s[from,to): the palette counts centred on what the
-     * base composition of that same window leads one to expect,
-     * (count - E)/sqrt(E), then scaled to unit length so a dot product is the
-     * cosine of the centred vectors.
+     * base composition of that same window leads one to expect, (count -
+     * E)/sqrt(E), then scaled to unit length so a dot product is the cosine of
+     * the centred vectors.
      */
     private double[] d2sUnit(String s, int from, int to) {
         final int nk = pt.size();
@@ -1775,12 +1841,13 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * Per length class, the highest d2* score that non-homologous windows of that
-     * length reach against each other in this run's own content — the chance level
-     * of the scale. -1 for a class where chance could not be measured (too little
-     * content, or too repetitive to draw enough non-homologous pairs); such a class
-     * is left without a cutoff rather than made unusable, so a small input still
-     * gets its raw, well-separated scores.
+     * Per length class, the highest d2* score that non-homologous windows of
+     * that length reach against each other in this run's own content — the
+     * chance level of the scale. -1 for a class where chance could not be
+     * measured (too little content, or too repetitive to draw enough
+     * non-homologous pairs); such a class is left without a cutoff rather than
+     * made unusable, so a small input still gets its raw, well-separated
+     * scores.
      */
     private double[] calibrateVectorFloors(SeqStore st) {
         final double[] floors = new double[V_CLASS_COUNT];
@@ -1804,12 +1871,13 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * The chance level at window length {@code wlen}: draw windows of that length
-     * from the input content, keep only pairs sharing no exact 25-mer, and place
-     * the level where the largest of that many chance scores is expected, from
-     * the centre and the lower half of their distribution (see below; never above
-     * the highest score any such pair reaches). Returns -1 when too few windows
-     * or too few screened pairs can be drawn to measure it.
+     * The chance level at window length {@code wlen}: draw windows of that
+     * length from the input content, keep only pairs sharing no exact 25-mer,
+     * and place the level where the largest of that many chance scores is
+     * expected, from the centre and the lower half of their distribution (see
+     * below; never above the highest score any such pair reaches). Returns -1
+     * when too few windows or too few screened pairs can be drawn to measure
+     * it.
      */
     private double vNullFloor(SeqStore st, int wlen, long seed) {
         final int[] eligible = eligibleFor(st, wlen);
@@ -1902,7 +1970,9 @@ public final class SequencesSimilarity {
         return i > j ? tri[i][j] : tri[j][i];
     }
 
-    /** angular distance: a metric in [0,1], 0 for identical directions */
+    /**
+     * angular distance: a metric in [0,1], 0 for identical directions
+     */
     private static double angular(double s) {
         return Math.acos(Math.max(-1, Math.min(1, s))) / Math.PI;
     }
@@ -1996,7 +2066,10 @@ public final class SequencesSimilarity {
      * window turn the lookup into a single array read, in place of a
      * substring() and a hash lookup at every position.
      */
-    /** The palette k-mer counts of one sequence - one row of {@link #countKmers()}. */
+    /**
+     * The palette k-mer counts of one sequence - one row of
+     * {@link #countKmers()}.
+     */
     private int[] countKmersOne(String s) {
         final int nkmers = pt.size();
         final int[] row = new int[nkmers];
@@ -2035,8 +2108,9 @@ public final class SequencesSimilarity {
     }
 
     /**
-     * The counts of the spacing features of one sequence: as {@link #countKmersOne},
-     * but a word and its reverse complement fall in the same column.
+     * The counts of the spacing features of one sequence: as
+     * {@link #countKmersOne}, but a word and its reverse complement fall in the
+     * same column.
      */
     private int[] countSpacingOne(String s) {
         final int[] tbl = spIndex;
@@ -2117,7 +2191,10 @@ public final class SequencesSimilarity {
         return m2;
     }
 
-    /** The column of every k-mer of the set, by its 2-bit code; -1 everywhere else. */
+    /**
+     * The column of every k-mer of the set, by its 2-bit code; -1 everywhere
+     * else.
+     */
     private int[] buildCodeIndex() {
         if (kmer < 1 || kmer > 15) {
             return null;
@@ -2147,7 +2224,10 @@ public final class SequencesSimilarity {
         return Files.newBufferedWriter(Path.of(file), StandardCharsets.UTF_8);
     }
 
-    /** Hands the report to the writer as it grows, so that no full copy of it is ever held. */
+    /**
+     * Hands the report to the writer as it grows, so that no full copy of it is
+     * ever held.
+     */
     private static void flush(BufferedWriter w, StringBuilder sb) throws IOException {
         if (sb.length() >= (1 << 16)) {
             w.write(sb.toString());
@@ -2155,7 +2235,9 @@ public final class SequencesSimilarity {
         }
     }
 
-    /** a/c/g/t on two bits, -1 for every other symbol. */
+    /**
+     * a/c/g/t on two bits, -1 for every other symbol.
+     */
     private static final int[] BASE = new int[128];
 
     static {
