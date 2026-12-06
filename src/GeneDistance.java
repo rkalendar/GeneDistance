@@ -204,7 +204,8 @@ public class GeneDistance {
                 s1.SetPaths(folder, "_c" + k + (sc > 1 ? "s" + sc : ""));
                 s1.RunContainmentStream(infiles, k, sc);
                 System.out.println("Report: " + s1.getReportFile());
-                System.out.println("MEGA:   " + s1.getMegaFile());
+                System.out.println("MEGA:   " + s1.getMegaFile() + "  (1 - identity)");
+                System.out.println("MEGA:   " + s1.getContainmentMegaFile() + "  (1 - containment)");
                 long t = (System.nanoTime() - startTime) / 1000000;
                 System.out.println("Time taken: " + (t / 1000) + "." + String.format("%03d", t % 1000) + " seconds");
                 return OK;
@@ -432,7 +433,11 @@ public class GeneDistance {
         System.out.println("               Asymmetric, and the only measure here that finds a short element");
         System.out.println("               inside a long sequence, where a measure of the composition as a whole");
         System.out.println("               is drowned by the rest of it. The report also gives the identity of");
-        System.out.println("               the shared part. -contain=K sets the exact k in one go, as -ksize=K;");
+        System.out.println("               the shared part. Two distance matrices are written: 1 - identity");
+        System.out.println("               (_cK.meg), which reads as the divergence of the shared part, and");
+        System.out.println("               1 - containment (_cK_cont.meg), the larger containment of the pair as");
+        System.out.println("               it stands, which groups diverged copies of a repeat family better.");
+        System.out.println("               -contain=K sets the exact k in one go, as -ksize=K;");
         System.out.println("  -scan        where each sequence holds the query: a window the size of the query");
         System.out.println("  -scan=N      is walked along them, and every region that holds it is reported with");
         System.out.println("               its position, its identity, the number of separate matches and an");
@@ -481,6 +486,8 @@ public class GeneDistance {
         System.out.println("  -vector, -d2star and -cosine write to <input>_kN_vec.*, <input>_kN_d2s.* and");
         System.out.println("  <input>_kN_cos.*, and a sketched -contain / -scan to <input>_cKsN.* /");
         System.out.println("  <input>_scanKsN.*, so the comparison measures never overwrite one another.");
+        System.out.println("  -contain writes two MEGA files: <input>_cK.meg (1 - identity) and");
+        System.out.println("  <input>_cK_cont.meg (1 - containment).");
         System.out.println("  -kmerstat and -kmer2stat are the exception: both write to <input>_kN.xls, the");
         System.out.println("  name -spacing uses, and so overwrite its report.");
         System.out.println();

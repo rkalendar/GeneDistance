@@ -269,6 +269,20 @@ The k-mers are canonical, so an element inserted the other way round is still fo
 The report also estimates the identity of the shared part, *p = C*<sup>1/k</sup>, and leaves it at 0
 where the shared k-mers are no more than chance would give.
 
+Two distance matrices are written for MEGA, both from the larger containment of the pair:
+
+| file | distance | use it for |
+| --- | --- | --- |
+| ```<input>_cK.meg``` | 1 - *p*, the divergence of the shared part | trees of related sequences or genomes: the distance reads as substitutions per site |
+| ```<input>_cK_cont.meg``` | 1 - *C*, the containment as it stands | grouping the copies of repeat families |
+
+The k-th root compresses the scale - at k = 14 a containment of 0.5 is an identity of 0.95 - and
+that matters to a clustering. On copies of 16 transposable-element families (10 copies each, eight
+replicate sets), average-linkage clustering gave an adjusted Rand index of 1.00, 1.00 and 0.93 on
+1 - *C* at 2, 5 and 15% divergence, against 0.91, 0.94 and 0.88 on 1 - *p*; nearest-neighbour
+accuracy was the same up to 15%. On 71 plastid genomes it was the other way round: the tree built
+on 1 - *p* held 15 of 20 known clades, the one built on 1 - *C* 14.
+
 ```-contain``` keeps the k-mers of every sequence in memory, about 8 bytes per base, so a folder of
 whole genomes wants ```java -Xmx8g -jar ...``` — or a **FracMinHash sketch** to bound that.
 
@@ -387,6 +401,7 @@ Written next to the input (```result_kN.*``` when a folder is given):
 | ```<input>_kN.meg``` | distance matrix for MEGA (lower-left), to build a tree; for ```-spacing``` it is 1 − S |
 | ```<input>_cK.xls``` | ```-contain```: containment matrix (%) and the identity (%) of the shared part |
 | ```<input>_cK.meg``` | ```-contain```: distance matrix (1 - identity) for MEGA |
+| ```<input>_cK_cont.meg``` | ```-contain```: distance matrix (1 - containment, the larger containment of the pair) for MEGA |
 | ```<input>_scanK.xls``` | ```-scan```: best window per sequence, the regions that hold the query (position, identity, separate matches, E-value) and the containment profile |
 
 A ```-cosine```, ```-d2star``` or ```-vector``` run writes ```_kN_cos.*```, ```_kN_d2s.*``` or
