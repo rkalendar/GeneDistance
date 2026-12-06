@@ -326,7 +326,7 @@ public class GeneDistance {
             System.err.println("File I/O error: " + e.getMessage());
             return IO_ERROR;
         } catch (OutOfMemoryError e) {
-            System.err.println("Out of memory: give the JVM more heap, e.g. java -Xmx8g -jar GeneDistance.jar ...");
+            System.err.println("Out of memory: give the JVM more heap, e.g. java -Xmx8g -jar dist/GeneDistance.jar ...");
             return IO_ERROR;
         }
     }
@@ -414,7 +414,8 @@ public class GeneDistance {
         System.out.println("Identification of the genetic similarity, or the distance, between genomic sequences.");
         System.out.println();
         System.out.println("Usage:");
-        System.out.println("  java -jar GeneDistance.jar <inputfile>|<inputfolder> [options]");
+        System.out.println("  java -jar dist/GeneDistance.jar <inputfile>|<inputfolder> [options]");
+        System.out.println("  (from the folder of the repository; elsewhere, give the path of the jar)");
         System.out.println();
         System.out.println("Input:");
         System.out.println("  A FASTA file ('>' header line, then the sequence). Given a folder, every file");
@@ -492,10 +493,11 @@ public class GeneDistance {
         System.out.println("  name -spacing uses, and so overwrite its report.");
         System.out.println();
         System.out.println("Examples:");
-        System.out.println("  java -jar GeneDistance.jar sequences.fasta");
-        System.out.println("  java -jar GeneDistance.jar sequences.fasta -kmer=6");
-        System.out.println("  java -jar GeneDistance.jar E:\\Genomes\\Oryza_sativa -kmer=41");
-        System.out.println("  java -jar GeneDistance.jar sequences.fasta -kmerstat");
+        System.out.println("  java -jar dist/GeneDistance.jar test/2.txt");
+        System.out.println("  java -jar dist/GeneDistance.jar test/2.txt -kmer=6");
+        System.out.println("  java -jar dist/GeneDistance.jar test/2.txt -contain");
+        System.out.println("  java -jar dist/GeneDistance.jar test/2.txt -kmerstat");
+        System.out.println("  java -jar dist/GeneDistance.jar E:\\Genomes\\Oryza_sativa -kmer=41");
         System.out.println();
         System.out.println("Exit codes: 0 = done, 1 = wrong usage or no sequence found, 2 = I/O error or out");
         System.out.println("of memory.");
