@@ -519,7 +519,9 @@ public final class SequencesSimilarity {
      * From the containment follows an estimate of the identity of the shared
      * part, p = C^(1/k), the estimator of Mash Screen (Ondov et al., Genome
      * Biology, 2019); the MEGA file holds 1 - p, taking the larger of the two
-     * containments of a pair.
+     * containments of a pair. A second MEGA file, _cont.meg, holds 1 - C for
+     * that same larger containment, untransformed (see
+     * {@link #getContainmentMegaFile()}).
      */
     public void RunContainment(int k) throws IOException {
         RunContainment(k, 1);
@@ -632,7 +634,40 @@ public final class SequencesSimilarity {
             w.write(sr.toString());
         }
 
-        try (BufferedWriter w = newWriter(megafile)) {
+        writeContainmentMega(megafile, names, shared, ks, k, scaled, false);
+        writeContainmentMega(getContainmentMegaFile(), names, shared, ks, k, scaled, true);
+    }
+
+    /**
+     * The second MEGA file of -contain, {@code <input>_cK_cont.meg}: the
+     * distance 1 - C, where C is the larger containment of the pair, as it
+     * stands.
+     *
+     * The first file holds 1 - C^(1/k), an estimate of the divergence of the
+     * shared part. The k-th root compresses the scale (at k = 14 a containment
+     * of 0.5 is an identity of 0.95) and identity is set to 0 below the chance
+     * threshold, which is what a reading of the divergence needs but not what
+     * a clustering needs: copies of a repeat family group better on 1 - C,
+     * where the gap between "shares half its k-mers" and "shares none" keeps
+     * its full width.
+     */
+    public String getContainmentMegaFile() {
+        if (megafile == null) {
+            return null;
+        }
+        return megafile.endsWith(".meg")
+                ? megafile.substring(0, megafile.length() - 4) + "_cont.meg"
+                : megafile + "_cont";
+    }
+
+    /**
+     * One MEGA distance matrix of -contain: 1 - identity of the shared part,
+     * or, with {@code raw}, 1 - the larger containment of the pair.
+     */
+    private void writeContainmentMega(String file, String[] names, int[][] shared, long[][] ks,
+            int k, int scaled, boolean raw) throws IOException {
+        final int nseq = names.length;
+        try (BufferedWriter w = newWriter(file)) {
             StringBuilder mg = new StringBuilder(1 << 17);
             mg.append("#mega\n");
             mg.append("!Format DataType=Distance DataFormat=LowerLeft NTaxa=").append(nseq).append(";\n\n");
@@ -646,7 +681,9 @@ public final class SequencesSimilarity {
             mg.append("\n\n");
             for (int i = 1; i < nseq; i++) {
                 for (int j = 0; j < i; j++) {
-                    final double p = identity(shared[i][j], ks[i].length, ks[j].length, k, scaled);
+                    final double p = raw
+                            ? maxContainment(shared[i][j], ks[i].length, ks[j].length)
+                            : identity(shared[i][j], ks[i].length, ks[j].length, k, scaled);
                     mg.append(" ").append(String.format(Locale.US, "%.5f", 1 - p));
                 }
                 mg.append("\n");
